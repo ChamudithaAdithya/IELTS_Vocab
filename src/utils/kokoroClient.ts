@@ -79,7 +79,7 @@ function emitStatus(next: KokoroEngineStatus): void {
   statusListeners.forEach(fn => {
     try {
       fn(next);
-    } catch {}
+    } catch { }
   });
 }
 
@@ -101,7 +101,7 @@ function resetDeadWorker(reason: string): void {
       workerInstance.onerror = null;
       workerInstance.onmessageerror = null;
       workerInstance.terminate();
-    } catch {}
+    } catch { }
     workerInstance = null;
   }
   if (pendingRequests.size > 0) {
@@ -109,7 +109,7 @@ function resetDeadWorker(reason: string): void {
     pendingRequests.forEach(entry => {
       try {
         entry.reject(err);
-      } catch {}
+      } catch { }
     });
     pendingRequests.clear();
   }

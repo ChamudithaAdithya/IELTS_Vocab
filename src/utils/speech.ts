@@ -292,8 +292,22 @@ const MAX_CLOUD_NATURAL_CACHE = 48;
 
 export function isStaticHostWithoutTtsProxy(): boolean {
   if (typeof window === 'undefined') return false;
+  if (window.location.protocol === 'file:') return true;
   const host = (window.location.hostname || '').toLowerCase();
-  return host.endsWith('.github.io') || host.endsWith('.pages.dev');
+  if (!host) return false;
+  const staticHostSuffixes = [
+    '.github.io',
+    '.pages.dev',
+    '.netlify.app',
+    '.vercel.app',
+    '.web.app',
+    '.firebaseapp.com',
+    '.gitlab.io',
+    '.surge.sh',
+    '.bitbucket.io',
+    '.azurestaticapps.net'
+  ];
+  return staticHostSuffixes.some((suffix) => host.endsWith(suffix));
 }
 
 export function isMobileBrowser(): boolean {
@@ -485,6 +499,19 @@ if (typeof window !== 'undefined') {
   window.addEventListener('keydown', autoUnlock, { capture: true, passive: true });
 }
 
+const speechStopListeners = new Set<() => void>();
+
+/**
+ * Subscribe to every `stopSpeech`/`stopAllSpeech` call so a view can clear its
+ * "Buddy is speaking" orb state even when another component stops playback.
+ */
+export function subscribeSpeechStop(listener: () => void): () => void {
+  speechStopListeners.add(listener);
+  return () => {
+    speechStopListeners.delete(listener);
+  };
+}
+
 export function stopAllSpeech(): void {
   // Immediately invalidate any active or queued speech sessions
   currentSpeechSessionId++;
@@ -493,6 +520,12 @@ export function stopAllSpeech(): void {
   cleanupTtsAnalyser();
   if (!isPrimingSpeechSynthesis) {
     activeUtterances = [];
+  }
+
+  // Notify views/panels so UI orb & "speaking" state never gets stuck when any
+  // component (feedback card, learning panel, replay buttons) stops audio directly.
+  for (const listener of Array.from(speechStopListeners)) {
+    try { listener(); } catch {}
   }
 
   if (currentTtsAbortController) {
@@ -948,6 +981,8 @@ export function playSpeech(
     voiceURI?: string;
     rate?: number;
     pitch?: number;
+    /** Force an installed browser/OS voice even when the stored preference is a cloud voice. */
+    browserOnly?: boolean;
     onStart?: () => void;
     onEnd?: () => void;
     onError?: (err: any) => void;
@@ -962,10 +997,15 @@ export function playSpeech(
   }
 
   const storedSettings = loadVoiceSettings();
-  const selectedVoiceURI = options.voiceURI || storedSettings.voiceURI || 'cloud-natural-uk';
+  const requestedVoice = (options.voiceURI || '').trim();
+  const selectedVoiceURI = options.browserOnly
+    ? requestedVoice.startsWith('cloud-')
+      ? ''
+      : requestedVoice
+    : requestedVoice || storedSettings.voiceURI || 'cloud-natural-uk';
 
   // 1. Cloud Studio HD Natural Voice
-  if (selectedVoiceURI.startsWith('cloud-natural')) {
+  if (!options.browserOnly && selectedVoiceURI.startsWith('cloud-natural')) {
     playNaturalCloudSpeech(cleanText, selectedVoiceURI, options);
     return;
   }
@@ -1235,6 +1275,7 @@ export async function playFreeNeuralSpeech(
     }
     playSpeech(cleanText, {
       rate: effectiveRate,
+      browserOnly: true,
       onStart: options.onStart,
       onEnd: options.onEnd,
       onError: options.onError
