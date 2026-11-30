@@ -194,9 +194,11 @@ export const BuddyTopHeader: React.FC<BuddyTopHeaderProps> = ({
           title="Real-Time Voice Latency Diagnostics (12-stage performance.now() telemetry)"
         >
           <Gauge className="w-3.5 h-3.5 text-emerald-600" />
-          <span className="hidden xl:inline">
+          <span className="hidden sm:inline font-mono">
             {latestPerf?.durations.userEndToFirstAudioMs != null
               ? `${latestPerf.durations.userEndToFirstAudioMs}ms`
+              : latestPerf?.durations.aiTimeToFirstTokenMs != null
+              ? `${latestPerf.durations.aiTimeToFirstTokenMs}ms`
               : 'Latency'}
           </span>
         </button>

@@ -208,7 +208,23 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
   );
   // Audit Architecture — Live Per-Turn Execution Traces & 12-Point Performance Telemetry
   const [turnTraces, setTurnTraces] = useState<BuddyTurnTrace[]>([]);
-  const [perfRecords, setPerfRecords] = useState<BuddyTurnPerfRecord[]>([]);
+  const [perfRecords, setPerfRecords] = useState<BuddyTurnPerfRecord[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = sessionStorage.getItem('lingo_buddy_perf_records_v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.slice(0, 30) : [];
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      sessionStorage.setItem('lingo_buddy_perf_records_v1', JSON.stringify(perfRecords.slice(0, 30)));
+    } catch {}
+  }, [perfRecords]);
   const [systemModalInitialTab, setSystemModalInitialTab] = useState<'orb' | 'qa' | 'perf' | 'traces' | 'architecture'>('orb');
   // Phase 4 P2.3 — 4 Explanation Language Modes (English / Simple English / English+Sinhala / Sinhala Focused)
   const [explanationLangMode, setExplanationLangMode] = useState<ExplanationLangMode>(() =>
@@ -858,7 +874,8 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
     let ttsDeliveryUsed: 'neural-stream' | 'neural-cache' | 'browser-speech' | 'muted' =
       voiceOutputEnabledRef.current ? 'neural-stream' : 'muted';
     let aiProviderUsed: 'gemini' | 'local' = apiKey || loadApiKey() ? 'gemini' : 'local';
-    let perfCommitted = false;
+    let perfFinalized = false;
+    let latestPerfRecord: BuddyTurnPerfRecord | null = null;
 
     setOrbState('understanding');
     setLifecyclePhase('PHASE_04_UNDERSTANDING');
@@ -877,11 +894,12 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
       priorHistory: priorMessages
     });
 
-    const commitPerfSnapshot = (bargeInInterrupted?: boolean) => {
-      if (perfCommitted) return;
-      perfCommitted = true;
-      if (pMarks.turnComplete === null) {
-        pMarks.turnComplete = nowPerf();
+    const syncPerfSnapshot = (opts?: { finalize?: boolean; bargeInInterrupted?: boolean }) => {
+      if (opts?.finalize && !perfFinalized) {
+        perfFinalized = true;
+        if (pMarks.turnComplete === null) {
+          pMarks.turnComplete = nowPerf();
+        }
       }
       const diff = (b: number | null, a: number | null) =>
         b !== null && a !== null ? Math.max(0, Math.round(b - a)) : null;
@@ -889,12 +907,15 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
       const record: BuddyTurnPerfRecord = {
         turnId: packet.turnId,
         sessionId: packet.sessionId,
-        recordedAt: Date.now(),
+        recordedAt: latestPerfRecord?.recordedAt ?? Date.now(),
         sttEngineUsed: params.sttEngineDetail || params.engine,
         aiProviderUsed,
         ttsProviderUsed: ttsDeliveryUsed,
         wordCount: packet.analysisTranscript.split(/\s+/).filter(Boolean).length,
-        bargeInInterrupted,
+        bargeInInterrupted:
+          opts?.bargeInInterrupted !== undefined
+            ? opts.bargeInInterrupted
+            : latestPerfRecord?.bargeInInterrupted,
         timestamps: { ...pMarks },
         durations: {
           timeToFirstTranscriptMs: diff(pMarks.firstPartialSTT, pMarks.speechStart),
@@ -908,11 +929,23 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
         }
       };
 
-      setPerfRecords(prev => [record, ...prev].slice(0, 30));
+      latestPerfRecord = record;
+      setPerfRecords(prev => {
+        const idx = prev.findIndex(r => r.turnId === packet.turnId);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = record;
+          return next;
+        }
+        return [record, ...prev].slice(0, 30);
+      });
       setTurnTraces(prev =>
         prev.map(t => (t.turnId === packet.turnId ? { ...t, perf: record } : t))
       );
     };
+
+    // Record turn start immediately so telemetry is live even while AI/TTS is still in flight
+    syncPerfSnapshot();
 
     const userMsg: BuddyMessage = {
       id: packet.messageId,
@@ -974,22 +1007,34 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
           audioLevelRef.current = lvl;
         },
         onTtsRequestStart: () => {
-          if (pMarks.ttsRequestStart === null) pMarks.ttsRequestStart = nowPerf();
+          if (pMarks.ttsRequestStart === null) {
+            pMarks.ttsRequestStart = nowPerf();
+            syncPerfSnapshot();
+          }
         },
         onTtsFirstAudio: (delivery) => {
           ttsDeliveryUsed = delivery;
-          if (pMarks.ttsFirstByte === null) pMarks.ttsFirstByte = nowPerf();
+          if (pMarks.ttsFirstByte === null) {
+            pMarks.ttsFirstByte = nowPerf();
+            syncPerfSnapshot();
+          }
         },
         onFirstStart: () => {
-          if (pMarks.playbackStart === null) pMarks.playbackStart = nowPerf();
+          if (pMarks.playbackStart === null) {
+            pMarks.playbackStart = nowPerf();
+            syncPerfSnapshot();
+          }
           setIsBuddySpeaking(true);
           setOrbState('speaking');
           setLifecyclePhase('PHASE_06_SPEAKING');
         },
+        onCancel: () => {
+          syncPerfSnapshot({ finalize: true, bargeInInterrupted: true });
+        },
         onAllEnd: () => {
           activeTtsQueueRef.current = null;
           pMarks.turnComplete = nowPerf();
-          commitPerfSnapshot(false);
+          syncPerfSnapshot({ finalize: true, bargeInInterrupted: false });
           audioLevelRef.current = 0;
           setIsBuddySpeaking(false);
           setLifecyclePhase('PHASE_07_SAVED');
@@ -1024,9 +1069,13 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
         callbacks: {
           onAiRequestStart: () => {
             pMarks.aiRequestStart = nowPerf();
+            syncPerfSnapshot();
           },
           onAiFirstToken: () => {
-            if (pMarks.aiFirstToken === null) pMarks.aiFirstToken = nowPerf();
+            if (pMarks.aiFirstToken === null) {
+              pMarks.aiFirstToken = nowPerf();
+              syncPerfSnapshot();
+            }
           },
           onGrammarStart: () => {
             pMarks.grammarStart = nowPerf();
@@ -1035,7 +1084,10 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
             setBuddyMemory(nextMem);
           },
           onFriendPartialReply: (partialText, pkt, meta) => {
-            if (pMarks.aiFirstToken === null) pMarks.aiFirstToken = nowPerf();
+            if (pMarks.aiFirstToken === null) {
+              pMarks.aiFirstToken = nowPerf();
+              syncPerfSnapshot();
+            }
             if (meta?.spokenCorrection && !isBuddySpeakingRef.current && !isListeningRef.current) {
               setOrbState(curr => (curr === 'thinking' || curr === 'understanding' ? 'correcting' : curr));
             }
@@ -1133,6 +1185,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
           },
           onGrammarAnalysisReady: (analysis, updatedAnalytics, updatedLib, pkt) => {
             pMarks.grammarComplete = nowPerf();
+            syncPerfSnapshot();
             setLearningAnalytics(updatedAnalytics);
             setGrammarLibrary(updatedLib);
 
@@ -1174,25 +1227,29 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
             }
           },
           onTraceReady: (trace) => {
-            setTurnTraces(prev => [trace, ...prev].slice(0, 25));
+            const enrichedTrace = latestPerfRecord ? { ...trace, perf: latestPerfRecord } : trace;
+            setTurnTraces(prev => [enrichedTrace, ...prev].slice(0, 25));
           }
         }
       });
     } finally {
-      if (activeSessionRef.current?.id === packet.sessionId) {
-        if (ttsQueue) {
-          ttsQueue.markStreamDone();
-        } else if (!voiceOutputEnabledRef.current) {
-          pMarks.turnComplete = nowPerf();
-          commitPerfSnapshot(false);
-          setOrbState('idle');
-          setLifecyclePhase('PHASE_07_SAVED');
-          if (params.autoResumeAfter && continuousModeRef.current) {
-            setTimeout(() => {
-              if (!isListeningRef.current) void startListeningTurn();
-            }, 260);
-          }
+      if (ttsQueue) {
+        ttsQueue.markStreamDone();
+        if (enqueuedSentenceCount === 0) {
+          syncPerfSnapshot({ finalize: true, bargeInInterrupted: false });
         }
+      } else if (activeSessionRef.current?.id === packet.sessionId && !voiceOutputEnabledRef.current) {
+        pMarks.turnComplete = nowPerf();
+        syncPerfSnapshot({ finalize: true, bargeInInterrupted: false });
+        setOrbState('idle');
+        setLifecyclePhase('PHASE_07_SAVED');
+        if (params.autoResumeAfter && continuousModeRef.current) {
+          setTimeout(() => {
+            if (!isListeningRef.current) void startListeningTurn();
+          }, 260);
+        }
+      } else {
+        syncPerfSnapshot({ finalize: true, bargeInInterrupted: false });
       }
     }
   };
@@ -2548,6 +2605,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
         grammarLibrary={grammarLibrary}
         turnTraces={turnTraces}
         perfRecords={perfRecords}
+        onClearPerfRecords={() => setPerfRecords([])}
       />
 
       {/* Gemini API Settings Modal */}

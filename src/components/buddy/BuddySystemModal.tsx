@@ -44,6 +44,7 @@ export interface BuddySystemModalProps {
   grammarLibrary: PersonalGrammarNote[];
   turnTraces?: BuddyTurnTrace[];
   perfRecords?: BuddyTurnPerfRecord[];
+  onClearPerfRecords?: () => void;
 }
 
 type ModalTab = 'orb' | 'perf' | 'qa' | 'traces' | 'architecture';
@@ -60,7 +61,8 @@ export const BuddySystemModal: React.FC<BuddySystemModalProps> = ({
   savedVocab,
   grammarLibrary,
   turnTraces = [],
-  perfRecords = []
+  perfRecords = [],
+  onClearPerfRecords
 }) => {
   const [tab, setTab] = useState<ModalTab>(initialTab);
   useEffect(() => {
@@ -252,14 +254,31 @@ export const BuddySystemModal: React.FC<BuddySystemModalProps> = ({
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
                       <Gauge className="w-4 h-4 text-emerald-600" />
-                      <span>Real-Time Voice Pipeline Telemetry (`performance.now()`)</span>
+                      <span>
+                        Real-Time Voice Pipeline Telemetry (
+                        <code className="font-mono text-[11px] bg-white/80 px-1 py-0.5 rounded border border-emerald-200/80">
+                          performance.now()
+                        </code>
+                        )
+                      </span>
                     </span>
-                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-600">
-                      Zero API keys or raw audio logged
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-600">
+                        Zero API keys or raw audio logged
+                      </span>
+                      {onClearPerfRecords && perfRecords.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={onClearPerfRecords}
+                          className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-200 text-slate-600 hover:text-rose-700 cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <p className="text-[11px] text-slate-600">
-                    Measures all 12 pipeline timestamps per turn: live partial STT, final transcript, AI TTFT, non-blocking grammar, progressive MSE TTS first byte, speaker playback start, and full completion.
+                    Measures all 12 pipeline timestamps live per turn: partial STT, final transcript, AI TTFT, async grammar, Kokoro TTS synthesis, speaker playback start, and completion.
                   </p>
 
                   {/* Engineering Performance Targets Scorecard */}
@@ -316,7 +335,8 @@ export const BuddySystemModal: React.FC<BuddySystemModalProps> = ({
 
                 {perfRecords.length === 0 ? (
                   <div className="rounded-2xl bg-white border border-slate-200/90 p-6 text-center text-xs text-slate-500 shadow-xs">
-                    Speak or type a turn in Lingo Buddy to inspect live 12-stage `performance.now()` latency measurements here.
+                    Speak or type a turn in Lingo Buddy to inspect live 12-stage{' '}
+                    <code className="font-mono text-[11px]">performance.now()</code> latency measurements here.
                   </div>
                 ) : (
                   <div className="space-y-2.5">
@@ -348,6 +368,16 @@ export const BuddySystemModal: React.FC<BuddySystemModalProps> = ({
                               <span className="text-[10px] text-slate-500">
                                 {rec.wordCount} words
                               </span>
+                              {rec.timestamps.turnComplete === null && (
+                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 animate-pulse">
+                                  Live…
+                                </span>
+                              )}
+                              {rec.bargeInInterrupted && (
+                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200">
+                                  Interrupted
+                                </span>
+                              )}
                             </div>
                             <span className="text-[11px] font-mono font-bold text-emerald-700">
                               User-End → First Audio: {fmtMs(rec.durations.userEndToFirstAudioMs)}
@@ -403,7 +433,7 @@ export const BuddySystemModal: React.FC<BuddySystemModalProps> = ({
                           {/* Exact 12 Independent Section-4 Timestamps */}
                           <details className="text-[10px] text-slate-500">
                             <summary className="cursor-pointer font-semibold text-blue-600 hover:underline">
-                              Inspect all 12 independent `performance.now()` timestamps
+                              Inspect all 12 independent performance.now() timestamps
                             </summary>
                             <div className="grid grid-cols-2 sm:grid-cols-3 gap-1 pt-1.5 font-mono text-[10px]">
                               <span>1. speechStart: {rel(rec.timestamps.speechStart)}</span>

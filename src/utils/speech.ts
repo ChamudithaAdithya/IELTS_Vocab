@@ -1680,6 +1680,7 @@ export function createRealtimeTtsQueue(options: {
   onTtsFirstAudio?: (delivery: 'neural-stream' | 'neural-cache' | 'browser-speech') => void;
   onFirstStart?: () => void;
   onAllEnd?: () => void;
+  onCancel?: () => void;
   onAudioLevel?: (level: number) => void;
 }): RealtimeTtsQueue {
   stopAllSpeech();
@@ -1704,8 +1705,15 @@ export function createRealtimeTtsQueue(options: {
   let firstAudioOnce = false;
   let startedOnce = false;
   let finishedOnce = false;
+  let cancelledNotified = false;
 
   const isAlive = () => sessionId === currentSpeechSessionId && !isCloudAudioCancelled;
+
+  const notifyCancelledOnce = () => {
+    if (finishedOnce || cancelledNotified) return;
+    cancelledNotified = true;
+    options.onCancel?.();
+  };
 
   const markReqStart = () => {
     if (!reqStartedOnce) {
@@ -1861,6 +1869,7 @@ export function createRealtimeTtsQueue(options: {
           return;
         }
         startSafeAudioLevelMonitor(audio, blob, options.onAudioLevel);
+        markFirstAudio('neural-stream');
         if (!startedOnce) {
           startedOnce = true;
           options.onFirstStart?.();
@@ -2080,7 +2089,11 @@ export function createRealtimeTtsQueue(options: {
       }
     } finally {
       isPlayingLoop = false;
-      finishIfComplete();
+      if (!isAlive()) {
+        notifyCancelledOnce();
+      } else {
+        finishIfComplete();
+      }
     }
   };
 
@@ -2116,6 +2129,7 @@ export function createRealtimeTtsQueue(options: {
       }
     },
     cancel() {
+      notifyCancelledOnce();
       if (isAlive()) {
         stopAllSpeech();
       }
