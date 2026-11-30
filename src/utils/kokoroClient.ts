@@ -267,6 +267,9 @@ export async function synthesizeKokoroWavBlob(
       if (settled) return;
       settled = true;
       pendingRequests.delete(requestId);
+      try {
+        w.postMessage({ type: 'cancel', requestId });
+      } catch {}
       resolve(null);
     };
 

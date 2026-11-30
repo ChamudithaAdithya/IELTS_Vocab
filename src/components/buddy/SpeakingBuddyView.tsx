@@ -532,74 +532,53 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
     }
 
     stopSpeech();
+    if (activeTtsQueueRef.current) {
+      try { activeTtsQueueRef.current.cancel(); } catch {}
+      activeTtsQueueRef.current = null;
+    }
     const pCfg = getPersonalityConfig(personalityRef.current);
     const vCfg = buddyVoiceConfigRef.current;
     setIsBuddySpeaking(true);
     setOrbState('speaking');
     setLifecyclePhase('PHASE_06_SPEAKING');
 
-    const handleSpeechStart = () => {
-      setIsBuddySpeaking(true);
-      setOrbState('speaking');
-    };
-
-    const handleSpeechEnd = () => {
-      audioLevelRef.current = 0;
-      setIsBuddySpeaking(false);
-      setLifecyclePhase('PHASE_07_SAVED');
-      if (autoResumeAfter && continuousModeRef.current) {
-        setTimeout(() => {
-          if (!isListeningRef.current) {
-            void startListeningTurn();
-          }
-        }, 650);
-      } else {
-        setOrbState('idle');
+    const q = createRealtimeTtsQueue({
+      voiceConfig: {
+        ...vCfg,
+        rate: vCfg.rate || pCfg.speechRate
+      },
+      onAudioLevel: (lvl) => {
+        audioLevelRef.current = lvl;
+      },
+      onFirstStart: () => {
+        setIsBuddySpeaking(true);
+        setOrbState('speaking');
+      },
+      onAllEnd: () => {
+        activeTtsQueueRef.current = null;
+        audioLevelRef.current = 0;
+        setIsBuddySpeaking(false);
+        setLifecyclePhase('PHASE_07_SAVED');
+        if (autoResumeAfter && continuousModeRef.current) {
+          setTimeout(() => {
+            if (!isListeningRef.current) {
+              void startListeningTurn();
+            }
+          }, 420);
+        } else {
+          setOrbState('idle');
+        }
       }
-    };
-
-    const handleSpeechError = () => {
-      audioLevelRef.current = 0;
-      setIsBuddySpeaking(false);
-      setOrbState('idle');
-    };
-
-    if (vCfg.provider === 'kokoro') {
-      void playKokoroSpeech(text, {
-        voice: vCfg.kokoroVoice,
-        fallbackEdgeVoice: vCfg.freeNeuralVoice,
-        rate: vCfg.rate,
-        onAudioLevel: (lvl) => {
-          audioLevelRef.current = lvl;
-        },
-        onStart: handleSpeechStart,
-        onEnd: handleSpeechEnd,
-        onError: handleSpeechError
-      });
-      return;
-    }
-
-    if (vCfg.provider === 'neural-free') {
-      void playFreeNeuralSpeech(text, {
-        voice: vCfg.freeNeuralVoice,
-        rate: vCfg.rate,
-        onAudioLevel: (lvl) => {
-          audioLevelRef.current = lvl;
-        },
-        onStart: handleSpeechStart,
-        onEnd: handleSpeechEnd,
-        onError: handleSpeechError
-      });
-      return;
-    }
-
-    playSpeech(text, {
-      voiceURI: vCfg.osVoiceURI || undefined,
-      rate: vCfg.rate || pCfg.speechRate,
-      onStart: handleSpeechStart,
-      onEnd: handleSpeechEnd,
-      onError: handleSpeechError
     });
+    activeTtsQueueRef.current = q;
+
+    const sentences = (text.match(/[^.!?]+[.!?]?/g) || [text])
+      .map(s => s.trim())
+      .filter(Boolean);
+    for (const s of sentences) {
+      q.enqueue(s);
+    }
+    q.markStreamDone();
   };
 
   /** Strict per-voice diagnostic preview in Settings so user can hear & verify which exact voice works! */
@@ -1406,7 +1385,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
       recognitionRef.current = null;
       const needsFinalFlush =
         reason === 'manual' || interimBufferRef.current.trim().length > 0;
-      const maxStopWaitMs = needsFinalFlush ? 360 : isMobileBrowser() ? 220 : 100;
+      const maxStopWaitMs = needsFinalFlush ? 200 : isMobileBrowser() ? 110 : 40;
 
       if (!needsFinalFlush) {
         try {
@@ -1714,10 +1693,13 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
       const preview = getCombinedLiveTranscript();
       if (!preview) return;
       const wordCount = preview.split(/\s+/).filter(Boolean).length;
-      // Learner-friendly pause budgets (~1.75s normal / ~2.45s on incomplete clauses or <3 words)
-      // so ESL speakers can breathe and think without getting cut off mid-sentence!
-      const waitMs =
-        DANGLING_PAUSE_WORDS.test(preview) || wordCount < 3 ? 2450 : 1750;
+      // Snappy conversational turn-taking: ~1.15s on complete sentences, while preserving a generous
+      // ~1.85s thinking pause whenever the learner trails off on a connector/preposition ("and", "because", "um").
+      const waitMs = DANGLING_PAUSE_WORDS.test(preview)
+        ? 1850
+        : wordCount < 3
+        ? 1280
+        : 1150;
       vadPauseTimerRef.current = setTimeout(() => {
         if (!isListeningRef.current) return;
         activeSpeechPerfRef.current.speechEnd = nowPerf();

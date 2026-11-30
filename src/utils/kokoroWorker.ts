@@ -340,10 +340,18 @@ async function ensureKokoroLoaded(): Promise<any> {
 
 // Serialize synthesis calls inside worker so concurrent sentence prefetches never collide on ONNX session
 let synthesisChain: Promise<void> = Promise.resolve();
+const cancelledRequestIds = new Set<number>();
 
 self.onmessage = (event: MessageEvent) => {
   const msg = event.data;
   if (!msg || typeof msg !== 'object') return;
+
+  if (msg.type === 'cancel') {
+    if (typeof msg.requestId === 'number') {
+      cancelledRequestIds.add(msg.requestId);
+    }
+    return;
+  }
 
   if (msg.type === 'warmup') {
     void ensureKokoroLoaded().catch(() => {});
@@ -359,7 +367,15 @@ self.onmessage = (event: MessageEvent) => {
         } catch {}
       }, 2500);
       try {
+        if (cancelledRequestIds.has(requestId)) {
+          cancelledRequestIds.delete(requestId);
+          return;
+        }
         const tts = await ensureKokoroLoaded();
+        if (cancelledRequestIds.has(requestId)) {
+          cancelledRequestIds.delete(requestId);
+          return;
+        }
         const safeSpeed = typeof speed === 'number' ? Math.max(0.75, Math.min(1.3, speed)) : 1.0;
         const selectedVoice = voice || 'af_heart';
 
@@ -372,6 +388,10 @@ self.onmessage = (event: MessageEvent) => {
           let sampleRate = 24000;
           const pauseSamples = Math.round(24000 * 0.035);
           for (let idx = 0; idx < parts.length; idx++) {
+            if (cancelledRequestIds.has(requestId)) {
+              cancelledRequestIds.delete(requestId);
+              return;
+            }
             const res = await tts.generate(parts[idx], {
               voice: selectedVoice,
               speed: safeSpeed

@@ -114,6 +114,7 @@ export function loadVoiceSettings(): VoiceSettings {
 
 export function saveVoiceSettings(settings: VoiceSettings): void {
   if (typeof window === 'undefined') return;
+  verifiedBrowserSpeechTier = 0;
   try {
     localStorage.setItem(VOICE_SETTINGS_STORAGE_KEY, JSON.stringify(settings));
     window.dispatchEvent(new CustomEvent('voice-settings-changed', { detail: settings }));
@@ -237,28 +238,54 @@ export function resolveVoice(customURI?: string): SpeechSynthesisVoice | null {
   const isUS = customURI === 'cloud-natural-us' || stored.voiceURI === 'cloud-natural-us';
   const isAU = customURI === 'cloud-natural-au' || stored.voiceURI === 'cloud-natural-au';
 
+  const isQualityName = (name: string) =>
+    name.includes('Natural') ||
+    name.includes('Enhanced') ||
+    name.includes('Premium') ||
+    name.includes('Siri') ||
+    name.includes('Samantha') ||
+    name.includes('Daniel') ||
+    name.includes('Karen') ||
+    name.includes('Moira') ||
+    name.includes('Aria') ||
+    name.includes('Jenny') ||
+    name.includes('Guy') ||
+    name.includes('Ryan') ||
+    name.includes('Sonia') ||
+    name.includes('Libby') ||
+    name.includes('Natasha');
+
+  // Prefer instant on-device (`localService === true`) voices FIRST (<50ms startup, zero network hang)
+  // before remote cloud-synthesized browser voices like Chrome's `Google UK English` (`localService === false`).
   if (isUS) {
-    const usNatural = 
-      voices.find(v => (v.name.includes('Natural') || v.name.includes('Enhanced') || v.name.includes('Google') || v.name.includes('Jenny') || v.name.includes('Guy') || v.name.includes('Aria') || v.name.includes('Samantha')) && v.lang.replace('_', '-').toLowerCase().startsWith('en-us')) ||
+    const usVoice =
+      voices.find(v => v.localService && isQualityName(v.name) && v.lang.replace('_', '-').toLowerCase().startsWith('en-us')) ||
+      voices.find(v => v.localService && v.lang.replace('_', '-').toLowerCase().startsWith('en-us')) ||
+      voices.find(v => isQualityName(v.name) && v.lang.replace('_', '-').toLowerCase().startsWith('en-us')) ||
       voices.find(v => v.lang.replace('_', '-').toLowerCase().startsWith('en-us'));
-    if (usNatural) return usNatural;
+    if (usVoice) return usVoice;
   }
 
   if (isAU) {
-    const auNatural = 
-      voices.find(v => (v.name.includes('Natural') || v.name.includes('Enhanced') || v.name.includes('Natasha') || v.name.includes('William') || v.name.includes('Karen')) && v.lang.replace('_', '-').toLowerCase().startsWith('en-au')) ||
+    const auVoice =
+      voices.find(v => v.localService && isQualityName(v.name) && v.lang.replace('_', '-').toLowerCase().startsWith('en-au')) ||
+      voices.find(v => v.localService && v.lang.replace('_', '-').toLowerCase().startsWith('en-au')) ||
+      voices.find(v => isQualityName(v.name) && v.lang.replace('_', '-').toLowerCase().startsWith('en-au')) ||
       voices.find(v => v.lang.replace('_', '-').toLowerCase().startsWith('en-au'));
-    if (auNatural) return auNatural;
+    if (auVoice) return auVoice;
   }
 
-  // 3. Fallback to British English natural/enhanced voice (Examiner standard)
-  const ukNatural = 
-    voices.find(v => (v.name.includes('Natural') || v.name.includes('Enhanced') || v.name.includes('Google') || v.name.includes('Ryan') || v.name.includes('Sonia') || v.name.includes('Libby') || v.name.includes('Oliver') || v.name.includes('Serena') || v.name.includes('Daniel') || v.name.includes('George')) && v.lang.replace('_', '-').toLowerCase().startsWith('en-gb')) ||
+  // 3. Fallback to instant local British/US English voice first, then remote English voices
+  const ukOrEnLocal =
+    voices.find(v => v.localService && isQualityName(v.name) && v.lang.replace('_', '-').toLowerCase().startsWith('en-gb')) ||
+    voices.find(v => v.localService && v.lang.replace('_', '-').toLowerCase().startsWith('en-gb')) ||
+    voices.find(v => v.localService && isQualityName(v.name) && v.lang.replace('_', '-').toLowerCase().startsWith('en-us')) ||
+    voices.find(v => v.localService && v.lang.toLowerCase().startsWith('en')) ||
+    voices.find(v => isQualityName(v.name) && v.lang.replace('_', '-').toLowerCase().startsWith('en-gb')) ||
     voices.find(v => v.lang.replace('_', '-').toLowerCase().startsWith('en-gb')) ||
-    voices.find(v => (v.name.includes('Natural') || v.name.includes('Enhanced') || v.name.includes('Google') || v.name.includes('Jenny') || v.name.includes('Samantha')) && v.lang.replace('_', '-').toLowerCase().startsWith('en-us')) ||
     voices.find(v => v.lang.toLowerCase().startsWith('en'));
 
-  return ukNatural || null;
+  return ukOrEnLocal || null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -281,6 +308,8 @@ let audioUnlocked = false;
 let audioUnlockInFlight = false;
 let speechSynthesisUnlocked = false;
 let isPrimingSpeechSynthesis = false;
+/** Sticky proven working SpeechSynthesis tier so Sentence 2+ never repeats a timed-out Tier-0 voice! */
+let verifiedBrowserSpeechTier: 0 | 1 | 2 = 0;
 let decodeEnvelopeCtx: AudioContext | null = null;
 
 // 44-byte valid silent PCM WAV used on user gesture to unlock the shared HTMLAudioElement on iOS/Android
@@ -329,13 +358,12 @@ function isIOSWebKit(): boolean {
 }
 
 /**
- * Start-guard before falling to the next voice tier. Android OEM TTS engines and iOS cold
- * starts routinely need 1.6–2.4s for the first utterance, so desktop thresholds caused
- * premature tier-hopping (choppy / double speech) on phones.
+ * Fast start-guard before escalating to the next SpeechSynthesis tier (and caching the working
+ * tier in `verifiedBrowserSpeechTier` so subsequent sentences start in 0ms without re-testing!).
  */
 function browserSpeechStartGuardMs(tier: 0 | 1 | 2): number {
-  if (isMobileBrowser()) return tier === 0 ? 2600 : tier === 1 ? 2000 : 3500;
-  return tier === 0 ? 1500 : tier === 1 ? 1300 : 2200;
+  if (isMobileBrowser()) return tier === 0 ? 1100 : tier === 1 ? 1200 : 2800;
+  return tier === 0 ? 850 : tier === 1 ? 950 : 1800;
 }
 
 /**
@@ -854,12 +882,14 @@ function playBrowserSpeech(
     onEnd?: () => void;
     onError?: (err: any) => void;
   },
-  fallbackTier: 0 | 1 | 2 = 0
+  fallbackTier?: 0 | 1 | 2
 ): void {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     options.onError?.(new Error('Speech synthesis not supported'));
     return;
   }
+
+  const activeTier: 0 | 1 | 2 = fallbackTier ?? verifiedBrowserSpeechTier;
 
   const sessionId = ++currentSpeechSessionId;
   isCloudAudioCancelled = false;
@@ -917,9 +947,9 @@ function playBrowserSpeech(
     utterance.volume = 1.0;
 
     const chosenVoice =
-      fallbackTier === 2
+      activeTier === 2
         ? null
-        : fallbackTier === 1
+        : activeTier === 1
         ? resolveGuaranteedLocalVoice()
         : resolveVoice(voiceURI || storedSettings.voiceURI);
 
@@ -938,9 +968,9 @@ function playBrowserSpeech(
     clearSpeechTimers();
     speechStartTimer = setTimeout(() => {
       if (!started && sessionId === currentSpeechSessionId && !isCloudAudioCancelled) {
-        if (fallbackTier < 2) {
+        if (activeTier < 2) {
           const remaining = chunks.slice(chunkIdx - 1).join(' ');
-          const nextTier = (fallbackTier + 1) as 1 | 2;
+          const nextTier = (activeTier + 1) as 1 | 2;
           playBrowserSpeech(remaining, voiceURI, options, nextTier);
         } else {
           activeUtterances = [];
@@ -948,11 +978,14 @@ function playBrowserSpeech(
           options.onError?.(new Error('Browser speech failed to start'));
         }
       }
-    }, browserSpeechStartGuardMs(fallbackTier));
+    }, browserSpeechStartGuardMs(activeTier));
 
     utterance.onstart = () => {
       speechSynthesisUnlocked = true;
       isPrimingSpeechSynthesis = false;
+      if (activeTier > verifiedBrowserSpeechTier) {
+        verifiedBrowserSpeechTier = activeTier;
+      }
       if (sessionId !== currentSpeechSessionId || isCloudAudioCancelled) {
         try { window.speechSynthesis.cancel(); } catch {}
         return;
@@ -976,9 +1009,9 @@ function playBrowserSpeech(
       if (e.error === 'canceled' || e.error === 'interrupted') {
         return;
       }
-      if (fallbackTier < 2) {
+      if (activeTier < 2) {
         const remaining = chunks.slice(chunkIdx - 1).join(' ');
-        const nextTier = (fallbackTier + 1) as 1 | 2;
+        const nextTier = (activeTier + 1) as 1 | 2;
         playBrowserSpeech(remaining, voiceURI, options, nextTier);
         return;
       }
@@ -997,8 +1030,8 @@ function playBrowserSpeech(
     }
   };
 
-  if (fallbackTier === 0 && getBrowserVoices().length === 0) {
-    void waitForBrowserVoices(1200).then(() => {
+  if (activeTier === 0 && getBrowserVoices().length === 0) {
+    void waitForBrowserVoices(350).then(() => {
       if (sessionId === currentSpeechSessionId && !isCloudAudioCancelled) {
         speakNextChunk();
       }
@@ -1096,6 +1129,8 @@ export function playPronunciation(
 /* ------------------------------------------------------------------ */
 
 export type FreeNeuralVoiceName =
+  | 'en-US-AriaNeural'
+  | 'en-GB-LibbyNeural'
   | 'en-US-AvaMultilingualNeural'
   | 'en-US-EmmaMultilingualNeural'
   | 'en-US-AndrewMultilingualNeural'
@@ -1116,20 +1151,23 @@ export const FREE_NEURAL_VOICES: Array<{
   label: string;
   trait: string;
 }> = [
-  { id: 'en-US-AvaMultilingualNeural', label: 'Ava (US)', trait: 'Bright & Friendly' },
-  { id: 'en-US-EmmaMultilingualNeural', label: 'Emma (US)', trait: 'Cheerful & Playful' },
-  { id: 'en-US-AndrewMultilingualNeural', label: 'Andrew (US)', trait: 'Warm & Casual' },
-  { id: 'en-GB-SoniaNeural', label: 'Sonia (UK)', trait: 'Natural British' },
+  { id: 'en-US-AriaNeural', label: 'Aria (US)', trait: 'Instant Real-Time · Natural' },
+  { id: 'en-GB-LibbyNeural', label: 'Libby (UK)', trait: 'Instant British · Clear' },
   { id: 'en-GB-RyanNeural', label: 'Ryan (UK)', trait: 'Friendly British' },
-  { id: 'en-AU-NatashaNeural', label: 'Natasha (AU)', trait: 'Upbeat Australian' }
+  { id: 'en-AU-NatashaNeural', label: 'Natasha (AU)', trait: 'Upbeat Australian' },
+  { id: 'en-US-AvaMultilingualNeural', label: 'Ava HD (US)', trait: 'Rich Expressive' },
+  { id: 'en-US-EmmaMultilingualNeural', label: 'Emma HD (US)', trait: 'Cheerful & Playful' },
+  { id: 'en-US-AndrewMultilingualNeural', label: 'Andrew HD (US)', trait: 'Warm & Casual' },
+  { id: 'en-GB-SoniaNeural', label: 'Sonia (UK)', trait: 'Natural British' }
 ];
 
 const BUDDY_VOICE_CONFIG_KEY = 'lingo_buddy_voice_config_v1';
+const FAST_VOICE_MIGRATED_KEY = 'lingo_buddy_fast_voice_v2';
 
 export const DEFAULT_BUDDY_VOICE_CONFIG: BuddyVoiceConfig = {
   provider: 'neural-free',
   kokoroVoice: 'af_heart',
-  freeNeuralVoice: 'en-US-AvaMultilingualNeural',
+  freeNeuralVoice: 'en-US-AriaNeural',
   osVoiceURI: '',
   rate: 1.0
 };
@@ -1146,14 +1184,23 @@ export function loadBuddyVoiceConfig(): BuddyVoiceConfig {
         : parsed.provider === 'standard'
         ? 'standard'
         : 'neural-free';
+    let resolvedNeural: FreeNeuralVoiceName = FREE_NEURAL_VOICES.some(v => v.id === parsed.freeNeuralVoice)
+      ? parsed.freeNeuralVoice
+      : DEFAULT_BUDDY_VOICE_CONFIG.freeNeuralVoice;
+    // One-time upgrade from legacy slow default (`AvaMultilingualNeural`, ~3–5s TTFA) to `AriaNeural` (~500ms TTFA)
+    if (
+      resolvedNeural === 'en-US-AvaMultilingualNeural' &&
+      localStorage.getItem(FAST_VOICE_MIGRATED_KEY) !== '1'
+    ) {
+      resolvedNeural = 'en-US-AriaNeural';
+      localStorage.setItem(FAST_VOICE_MIGRATED_KEY, '1');
+    }
     return {
       provider: resolvedProvider,
       kokoroVoice: KOKORO_NATURAL_VOICES.some(v => v.id === parsed.kokoroVoice)
         ? parsed.kokoroVoice
         : DEFAULT_BUDDY_VOICE_CONFIG.kokoroVoice,
-      freeNeuralVoice: FREE_NEURAL_VOICES.some(v => v.id === parsed.freeNeuralVoice)
-        ? parsed.freeNeuralVoice
-        : DEFAULT_BUDDY_VOICE_CONFIG.freeNeuralVoice,
+      freeNeuralVoice: resolvedNeural,
       osVoiceURI: typeof parsed.osVoiceURI === 'string' ? parsed.osVoiceURI : '',
       rate:
         typeof parsed.rate === 'number' && parsed.rate >= 0.75 && parsed.rate <= 1.3
@@ -1167,7 +1214,9 @@ export function loadBuddyVoiceConfig(): BuddyVoiceConfig {
 
 export function saveBuddyVoiceConfig(config: BuddyVoiceConfig): void {
   if (typeof window === 'undefined') return;
+  verifiedBrowserSpeechTier = 0;
   try {
+    localStorage.setItem(FAST_VOICE_MIGRATED_KEY, '1');
     localStorage.setItem(BUDDY_VOICE_CONFIG_KEY, JSON.stringify(config));
   } catch {}
 }
@@ -1262,23 +1311,36 @@ function synthesizeKokoroWithTimeout(
 ): Promise<Blob | null> {
   return new Promise<Blob | null>((resolve) => {
     let settled = false;
+    const attemptCtrl = new AbortController();
+    const onParentAbort = () => attemptCtrl.abort();
+    if (signal.aborted) {
+      resolve(null);
+      return;
+    }
+    signal.addEventListener('abort', onParentAbort, { once: true });
+
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
+      signal.removeEventListener('abort', onParentAbort);
+      // Abort child signal so kokoroClient sends `{ type: 'cancel', requestId }` to worker immediately!
+      attemptCtrl.abort();
       resolve(null);
     }, timeoutMs);
 
-    synthesizeKokoroWavBlob(text, voice, rate, signal, onFirstByte)
+    synthesizeKokoroWavBlob(text, voice, rate, attemptCtrl.signal, onFirstByte)
       .then((blob) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        signal.removeEventListener('abort', onParentAbort);
         resolve(blob);
       })
       .catch(() => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        signal.removeEventListener('abort', onParentAbort);
         resolve(null);
       });
   });
@@ -1308,7 +1370,7 @@ export async function playFreeNeuralSpeech(
     return;
   }
 
-  const voice: FreeNeuralVoiceName = options.voice || 'en-US-AvaMultilingualNeural';
+  const voice: FreeNeuralVoiceName = options.voice || 'en-US-AriaNeural';
   const effectiveRate = Math.max(0.75, Math.min(1.3, options.rate ?? 1.0));
   const ratePctNum = Math.round((effectiveRate - 1.0) * 100);
   const rateParam = `${ratePctNum >= 0 ? '+' : ''}${ratePctNum}%`;
@@ -1331,28 +1393,37 @@ export async function playFreeNeuralSpeech(
   };
 
   const cacheKey = `${voice}|${rateParam}|${cleanText}`;
-  const cachedBlob = freeNeuralAudioCache.get(cacheKey) || null;
+  let resolvedBlob = freeNeuralAudioCache.get(cacheKey) || null;
 
-  if (!cachedBlob && isStaticHostWithoutTtsProxy()) {
+  if (!resolvedBlob && isStaticHostWithoutTtsProxy()) {
     fallbackToBrowser('Edge Neural proxy is local-server only on static GitHub Pages.');
     return;
   }
 
-  let streamUrl = `/api/neural-tts?voice=${encodeURIComponent(voice)}&rate=${encodeURIComponent(
-    rateParam
-  )}&q=${encodeURIComponent(cleanText)}`;
-  if (typeof window !== 'undefined' && window.location.origin && window.location.origin !== 'null') {
-    streamUrl = `${window.location.origin}${streamUrl}`;
+  if (!resolvedBlob) {
+    const controller = new AbortController();
+    currentTtsAbortController = controller;
+    resolvedBlob = await fetchFreeNeuralAudioBlob(
+      cleanText,
+      voice,
+      effectiveRate,
+      controller.signal,
+      undefined,
+      2400
+    );
+    if (currentTtsAbortController === controller) currentTtsAbortController = null;
+    if (sessionId !== currentSpeechSessionId || isCloudAudioCancelled) return;
+    if (!resolvedBlob) {
+      fallbackToBrowser('Edge Neural HD stream timed out.');
+      return;
+    }
   }
 
-  // Play cached Blob in 0ms if available; otherwise point `<audio>` directly at `/api/neural-tts`
-  // so progressive HTTP MP3 playback starts as soon as the FIRST ~2KB frames arrive (zero full-body wait!)
-  const blobUrl = cachedBlob ? URL.createObjectURL(cachedBlob) : null;
-  if (blobUrl) currentBlobUrl = blobUrl;
+  const blobUrl = URL.createObjectURL(resolvedBlob);
+  currentBlobUrl = blobUrl;
 
-  const audio = preparePlaybackAudio(blobUrl || streamUrl);
+  const audio = preparePlaybackAudio(blobUrl);
 
-  let hasStartedPlaying = false;
   let fallbackFired = false;
   const triggerSafeFallback = (msg?: string) => {
     if (fallbackFired || sessionId !== currentSpeechSessionId || isCloudAudioCancelled) return;
@@ -1367,7 +1438,7 @@ export async function playFreeNeuralSpeech(
       audio.pause();
       audio.removeAttribute('src');
     } catch {}
-    if (blobUrl && currentBlobUrl === blobUrl) {
+    if (currentBlobUrl === blobUrl) {
       try { URL.revokeObjectURL(blobUrl); } catch {}
       currentBlobUrl = null;
     }
@@ -1375,24 +1446,14 @@ export async function playFreeNeuralSpeech(
     fallbackToBrowser(msg);
   };
 
-  if (!cachedBlob) {
-    clearSpeechTimers();
-    speechStartTimer = setTimeout(() => {
-      if (!hasStartedPlaying) {
-        triggerSafeFallback('Edge Neural HD stream timed out.');
-      }
-    }, 3600);
-  }
-
   audio.onplay = () => {
     audioUnlocked = true;
     if (sessionId !== currentSpeechSessionId || isCloudAudioCancelled) {
       audio.pause();
       return;
     }
-    hasStartedPlaying = true;
     clearSpeechTimers();
-    startSafeAudioLevelMonitor(audio, cachedBlob, options.onAudioLevel);
+    startSafeAudioLevelMonitor(audio, resolvedBlob, options.onAudioLevel);
     options.onStart?.();
   };
 
@@ -1400,7 +1461,7 @@ export async function playFreeNeuralSpeech(
     clearSpeechTimers();
     cleanupTtsAnalyser();
     options.onAudioLevel?.(0);
-    if (blobUrl && currentBlobUrl === blobUrl) {
+    if (currentBlobUrl === blobUrl) {
       try { URL.revokeObjectURL(blobUrl); } catch {}
       currentBlobUrl = null;
     }
@@ -1462,7 +1523,7 @@ export async function playKokoroSpeech(
       return;
     }
     void playFreeNeuralSpeech(cleanText, {
-      voice: options.fallbackEdgeVoice || 'en-US-AvaMultilingualNeural',
+      voice: options.fallbackEdgeVoice || 'en-US-AriaNeural',
       rate: effectiveRate,
       onStart: options.onStart,
       onEnd: options.onEnd,
@@ -1550,7 +1611,8 @@ async function fetchFreeNeuralAudioBlob(
   voice: FreeNeuralVoiceName,
   rate: number,
   signal: AbortSignal,
-  onFirstByte?: (delivery: 'neural-stream' | 'neural-cache') => void
+  onFirstByte?: (delivery: 'neural-stream' | 'neural-cache') => void,
+  timeoutMs: number = 3000
 ): Promise<Blob | null> {
   const cleanText = text.replace(/[*_#`~[\]]/g, '').trim();
   if (!cleanText || isStaticHostWithoutTtsProxy()) return null;
@@ -1570,10 +1632,15 @@ async function fetchFreeNeuralAudioBlob(
     url = `${window.location.origin}${url}`;
   }
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const maxAttempts = timeoutMs <= 1900 ? 1 : 2;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     if (signal.aborted) return null;
+    const reqCtrl = new AbortController();
+    const onParentAbort = () => reqCtrl.abort();
+    signal.addEventListener('abort', onParentAbort, { once: true });
+    const reqTimer = setTimeout(() => reqCtrl.abort(), timeoutMs);
     try {
-      const res = await fetch(url, { signal });
+      const res = await fetch(url, { signal: reqCtrl.signal });
       if (!res.ok) continue;
       const ct = (res.headers.get('content-type') || '').toLowerCase();
       if (!ct.includes('audio')) continue;
@@ -1611,6 +1678,9 @@ async function fetchFreeNeuralAudioBlob(
       return blob;
     } catch {
       if (signal.aborted) return null;
+    } finally {
+      clearTimeout(reqTimer);
+      signal.removeEventListener('abort', onParentAbort);
     }
   }
   return null;
@@ -1620,7 +1690,7 @@ async function fetchFreeNeuralAudioBlob(
  * Pre-warms the server's Edge Neural HD WebSocket pool while the user is speaking or on view mount
  * so `tts_request_start -> tts_first_audio` skips cold TLS/WSS setup!
  */
-export function warmUpNeuralTts(voice: FreeNeuralVoiceName = 'en-US-AvaMultilingualNeural'): void {
+export function warmUpNeuralTts(voice: FreeNeuralVoiceName = 'en-US-AriaNeural'): void {
   if (typeof window === 'undefined' || isStaticHostWithoutTtsProxy()) return;
   let url = `/api/neural-tts?warmup=1&voice=${encodeURIComponent(voice)}`;
   if (window.location.origin && window.location.origin !== 'null') {
@@ -1852,12 +1922,14 @@ export function createRealtimeTtsQueue(options: {
       });
     });
 
-  const playBrowserOnce = (text: string, fallbackTier: 0 | 1 | 2 = 0): Promise<void> =>
+  const playBrowserOnce = (text: string, fallbackTier?: 0 | 1 | 2): Promise<void> =>
     new Promise((resolve) => {
       if (!isAlive() || typeof window === 'undefined' || !('speechSynthesis' in window)) {
         resolve();
         return;
       }
+
+      const activeTier: 0 | 1 | 2 = fallbackTier ?? verifiedBrowserSpeechTier;
 
       const runSpeak = () => {
         if (!isAlive()) {
@@ -1869,9 +1941,9 @@ export function createRealtimeTtsQueue(options: {
         utt.volume = 1.0;
         const fallbackLang = isIOSWebKit() ? 'en-US' : 'en-GB';
         const chosen =
-          fallbackTier === 2
+          activeTier === 2
             ? null
-            : fallbackTier === 1
+            : activeTier === 1
             ? resolveGuaranteedLocalVoice()
             : resolveVoice(options.voiceConfig.osVoiceURI || undefined);
         if (chosen) {
@@ -1891,19 +1963,19 @@ export function createRealtimeTtsQueue(options: {
         };
         const startGuard = setTimeout(() => {
           if (!started && !done && isAlive()) {
-            if (fallbackTier < 2) {
+            if (activeTier < 2) {
               done = true;
               try {
                 lastSpeechCancelAt = Date.now();
                 window.speechSynthesis.cancel();
               } catch {}
-              const nextTier = (fallbackTier + 1) as 1 | 2;
+              const nextTier = (activeTier + 1) as 1 | 2;
               void playBrowserOnce(text, nextTier).then(resolve);
             } else {
               finish();
             }
           }
-        }, browserSpeechStartGuardMs(fallbackTier));
+        }, browserSpeechStartGuardMs(activeTier));
         const watchdog = setTimeout(() => {
           clearTimeout(startGuard);
           finish();
@@ -1912,6 +1984,9 @@ export function createRealtimeTtsQueue(options: {
           started = true;
           speechSynthesisUnlocked = true;
           isPrimingSpeechSynthesis = false;
+          if (activeTier > verifiedBrowserSpeechTier) {
+            verifiedBrowserSpeechTier = activeTier;
+          }
           clearTimeout(startGuard);
           markFirstAudio('browser-speech');
           if (!startedOnce) {
@@ -1928,9 +2003,9 @@ export function createRealtimeTtsQueue(options: {
         utt.onerror = (e) => {
           clearTimeout(startGuard);
           clearTimeout(watchdog);
-          if (fallbackTier < 2 && e.error !== 'canceled' && e.error !== 'interrupted' && isAlive()) {
+          if (activeTier < 2 && e.error !== 'canceled' && e.error !== 'interrupted' && isAlive()) {
             done = true;
-            const nextTier = (fallbackTier + 1) as 1 | 2;
+            const nextTier = (activeTier + 1) as 1 | 2;
             void playBrowserOnce(text, nextTier).then(resolve);
             return;
           }
@@ -1946,8 +2021,8 @@ export function createRealtimeTtsQueue(options: {
         }
       };
 
-      if (fallbackTier === 0 && getBrowserVoices().length === 0) {
-        void waitForBrowserVoices(1200).then(runSpeak);
+      if (activeTier === 0 && getBrowserVoices().length === 0) {
+        void waitForBrowserVoices(350).then(runSpeak);
         return;
       }
       const elapsed = Date.now() - lastSpeechCancelAt;
@@ -1968,6 +2043,9 @@ export function createRealtimeTtsQueue(options: {
       }, { once: true });
     });
 
+  const staticHost = isStaticHostWithoutTtsProxy();
+  let turnFellBackToBrowser = false;
+
   const pump = async () => {
     if (isPlayingLoop) return;
     isPlayingLoop = true;
@@ -1976,20 +2054,24 @@ export function createRealtimeTtsQueue(options: {
         const idxNow = playIdx;
         const current = items[playIdx++];
         if (idxNow > 0 && isAlive()) {
-          const prevEndedComma = /[,;—]$/.test(items[idxNow - 1]?.text || '');
-          await waitPauseMs(prevEndedComma ? 20 : 45);
+          const prevEndedComma = /[,;—:]$/.test(items[idxNow - 1]?.text || '');
+          await waitPauseMs(prevEndedComma ? 15 : 35);
           if (!isAlive()) return;
         }
 
-        if (options.voiceConfig.provider === 'standard') {
+        if (
+          options.voiceConfig.provider === 'standard' ||
+          turnFellBackToBrowser ||
+          (staticHost && options.voiceConfig.provider === 'neural-free')
+        ) {
           await playBrowserOnce(current.text);
           continue;
         }
 
-        // Fast-Path Progressive Stream for Segment 0 (starts speaking on first ~2KB MP3 chunk!)
         if (current.directStreamOnly) {
           const streamedOk = await playDirectNeuralStreamOnce(current.text);
           if (!streamedOk && isAlive()) {
+            turnFellBackToBrowser = true;
             await playBrowserOnce(current.text);
           }
           continue;
@@ -2000,12 +2082,34 @@ export function createRealtimeTtsQueue(options: {
         if (blob) {
           const ok = await playBlobOnce(blob);
           if (!ok && isAlive()) {
+            turnFellBackToBrowser = true;
             await playBrowserOnce(current.text);
           }
         } else if (isAlive()) {
-          // If Kokoro timed out on Segment 0, stream directly via Edge Neural before falling back to OS speech
-          const streamedOk = await playDirectNeuralStreamOnce(current.text);
-          if (!streamedOk && isAlive()) {
+          if (staticHost) {
+            turnFellBackToBrowser = true;
+            await playBrowserOnce(current.text);
+            continue;
+          }
+          const fallbackBlob =
+            options.voiceConfig.provider === 'kokoro'
+              ? await fetchFreeNeuralAudioBlob(
+                  current.text,
+                  options.voiceConfig.freeNeuralVoice,
+                  options.voiceConfig.rate,
+                  controller.signal,
+                  idxNow === 0 ? (d) => markFirstAudio(d) : undefined,
+                  1600
+                )
+              : null;
+          if (fallbackBlob && isAlive()) {
+            const ok = await playBlobOnce(fallbackBlob);
+            if (!ok && isAlive()) {
+              turnFellBackToBrowser = true;
+              await playBrowserOnce(current.text);
+            }
+          } else if (isAlive()) {
+            turnFellBackToBrowser = true;
             await playBrowserOnce(current.text);
           }
         }
@@ -2024,7 +2128,11 @@ export function createRealtimeTtsQueue(options: {
       const idx = items.length;
       const isImmediateHead = idx === playIdx && !isPlayingLoop;
 
-      if (options.voiceConfig.provider === 'standard') {
+      if (
+        options.voiceConfig.provider === 'standard' ||
+        turnFellBackToBrowser ||
+        (staticHost && options.voiceConfig.provider === 'neural-free')
+      ) {
         items.push({
           text: clean,
           index: idx,
@@ -2038,26 +2146,21 @@ export function createRealtimeTtsQueue(options: {
       if (options.voiceConfig.provider === 'kokoro') {
         if (getKokoroStatus().state !== 'ready') {
           warmUpKokoroTts();
-          if (isImmediateHead) {
-            items.push({
-              text: clean,
-              index: idx,
-              directStreamOnly: true,
-              promise: Promise.resolve(null)
-            });
-          } else {
-            items.push({
-              text: clean,
-              index: idx,
-              directStreamOnly: false,
-              promise: fetchFreeNeuralAudioBlob(
-                clean,
-                options.voiceConfig.freeNeuralVoice,
-                options.voiceConfig.rate,
-                controller.signal
-              )
-            });
-          }
+          items.push({
+            text: clean,
+            index: idx,
+            directStreamOnly: false,
+            promise: staticHost
+              ? Promise.resolve(null)
+              : fetchFreeNeuralAudioBlob(
+                  clean,
+                  options.voiceConfig.freeNeuralVoice,
+                  options.voiceConfig.rate,
+                  controller.signal,
+                  idx === 0 ? (d) => markFirstAudio(d) : undefined,
+                  isImmediateHead ? 1750 : 3000
+                )
+          });
           void pump();
           return;
         }
@@ -2072,7 +2175,7 @@ export function createRealtimeTtsQueue(options: {
             options.voiceConfig.kokoroVoice,
             options.voiceConfig.rate,
             controller.signal,
-            mobileKokoro ? 8000 : isImmediateHead ? 2400 : 4500,
+            mobileKokoro ? 5500 : isImmediateHead ? 1900 : 3500,
             idx === 0 ? (d) => markFirstAudio(d) : undefined
           )
         });
@@ -2081,28 +2184,21 @@ export function createRealtimeTtsQueue(options: {
       }
 
       // Edge Neural HD ('neural-free'):
-      //  - Immediate head segment (`idx === 0` or empty queue) streams progressively via `<audio src>` (0 buffering wait!)
-      //  - Subsequent segments (`idx >= 1`) prefetch full MP3 Blobs in parallel while Segment 0 plays aloud!
-      if (isImmediateHead) {
-        items.push({
-          text: clean,
-          index: idx,
-          directStreamOnly: true,
-          promise: Promise.resolve(null)
-        });
-      } else {
-        items.push({
-          text: clean,
-          index: idx,
-          directStreamOnly: false,
-          promise: fetchFreeNeuralAudioBlob(
-            clean,
-            options.voiceConfig.freeNeuralVoice,
-            options.voiceConfig.rate,
-            controller.signal
-          )
-        });
-      }
+      // Fetch complete known-length MP3 Blob (~3–5 KB for short opening phrase, ~450ms with AriaNeural!)
+      // so `<audio>` plays in <5ms with ZERO HTTP-chunked demuxer pre-buffer stall!
+      items.push({
+        text: clean,
+        index: idx,
+        directStreamOnly: false,
+        promise: fetchFreeNeuralAudioBlob(
+          clean,
+          options.voiceConfig.freeNeuralVoice,
+          options.voiceConfig.rate,
+          controller.signal,
+          idx === 0 ? (d) => markFirstAudio(d) : undefined,
+          isImmediateHead ? 1750 : 3000
+        )
+      });
       void pump();
     },
     markStreamDone() {

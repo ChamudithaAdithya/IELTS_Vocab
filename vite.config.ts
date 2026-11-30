@@ -1,11 +1,26 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { execFileSync } from 'node:child_process';
+import dns from 'node:dns';
 import fs from 'node:fs';
+import https from 'node:https';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import {defineConfig} from 'vite';
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
+
+// Prevent 2.5s–10s Node v20+/v24 Happy Eyeballs stalls on blackholed IPv6 AAAA routes
+try {
+  dns.setDefaultResultOrder('ipv4first');
+  (net as any).setDefaultAutoSelectFamily?.(false);
+} catch {}
+
+const edgeIpv4KeepAliveAgent = new https.Agent({
+  family: 4,
+  keepAlive: true,
+  maxSockets: 8
+});
 
 function resolveOptionalDevHttpsConfig(): { key: Buffer; cert: Buffer } | undefined {
   if (process.env.VITE_HTTPS !== '1' && process.env.VITE_HTTPS !== 'true') {
@@ -78,12 +93,17 @@ function resolveOptionalDevHttpsConfig(): { key: Buffer; cert: Buffer } | undefi
 }
 
 const ALLOWED_NEURAL_VOICES = new Set([
+  'en-US-AriaNeural',
+  'en-US-JennyNeural',
+  'en-US-GuyNeural',
+  'en-US-ChristopherNeural',
+  'en-GB-LibbyNeural',
+  'en-GB-RyanNeural',
+  'en-GB-SoniaNeural',
+  'en-AU-NatashaNeural',
   'en-US-AvaMultilingualNeural',
   'en-US-EmmaMultilingualNeural',
-  'en-US-AndrewMultilingualNeural',
-  'en-GB-SoniaNeural',
-  'en-GB-RyanNeural',
-  'en-AU-NatashaNeural'
+  'en-US-AndrewMultilingualNeural'
 ]);
 
 function escapeSsmlText(input: string): string {
@@ -121,7 +141,11 @@ function cacheServerMp3(key: string, buf: Buffer): void {
 }
 
 async function createConfiguredEdgeClient(safeVoice: string): Promise<MsEdgeTTS> {
-  const tts = new MsEdgeTTS();
+  const tts = new MsEdgeTTS({
+    agent: edgeIpv4KeepAliveAgent,
+    connectionTimeoutMs: 3200,
+    synthesisTimeoutMs: 12000
+  });
   await tts.setMetadata(safeVoice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
   return tts;
 }
@@ -141,18 +165,21 @@ function evictEdgeClient(safeVoice: string, target?: MsEdgeTTS): void {
 
 async function getPersistentEdgeClient(
   voiceName: string,
-  forceFresh: boolean = false
+  forceFresh: boolean = false,
+  touchActivity: boolean = true
 ): Promise<MsEdgeTTS> {
   const safeVoice = ALLOWED_NEURAL_VOICES.has(voiceName)
     ? voiceName
-    : 'en-US-AvaMultilingualNeural';
+    : 'en-US-AriaNeural';
   const now = Date.now();
 
   if (!forceFresh) {
     const existing = persistentVoiceClients.get(safeVoice);
     const lastActive = clientLastActiveAt.get(safeVoice) || 0;
     if (existing && isEdgeSocketOpen(existing) && now - lastActive < PERSISTENT_SOCKET_IDLE_TTL_MS) {
-      clientLastActiveAt.set(safeVoice, now);
+      if (touchActivity) {
+        clientLastActiveAt.set(safeVoice, now);
+      }
       return existing;
     }
     if (existing) {
@@ -184,7 +211,15 @@ async function getPersistentEdgeClient(
 }
 
 function replenishWarmPool(voiceName: string): void {
-  void getPersistentEdgeClient(voiceName, false).catch(() => {});
+  const safeVoice = ALLOWED_NEURAL_VOICES.has(voiceName) ? voiceName : 'en-US-AriaNeural';
+  const existing = persistentVoiceClients.get(safeVoice);
+  const lastRealWireAt = clientLastActiveAt.get(safeVoice) || 0;
+  // Never fake-refresh `clientLastActiveAt` without wire traffic! If socket sat idle >=18s,
+  // proactively rotate it in background before Bing's load balancer silently drops it.
+  const needsFresh = !existing || !isEdgeSocketOpen(existing) || Date.now() - lastRealWireAt >= 18_000;
+  if (needsFresh && !connectingVoiceClients.has(safeVoice)) {
+    void getPersistentEdgeClient(safeVoice, Boolean(existing), false).catch(() => {});
+  }
 }
 
 async function synthesizeEdgeNeuralMp3(
@@ -235,13 +270,14 @@ async function streamEdgeNeuralMp3ToResponse(
 ): Promise<boolean> {
   const safeVoice = ALLOWED_NEURAL_VOICES.has(voiceName)
     ? voiceName
-    : 'en-US-AvaMultilingualNeural';
+    : 'en-US-AriaNeural';
   const rateOpt = rateParam && /^[+-]?\d{1,2}%$/.test(rateParam) ? rateParam : '+0%';
   const cacheKey = `${safeVoice}|${rateOpt}|${text}`;
 
   const cached = serverMp3Cache.get(cacheKey);
   if (cached && cached.length > 0) {
     res.setHeader('Content-Type', 'audio/mpeg');
+    res.setHeader('Content-Length', String(cached.length));
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('X-TTS-Delivery', 'memory-cache');
     res.end(cached);
@@ -257,14 +293,24 @@ async function streamEdgeNeuralMp3ToResponse(
       continue;
     }
     let headersSent = false;
+    let firstByteTimer: ReturnType<typeof setTimeout> | null = null;
     try {
       const { audioStream } = tts.toStream(escapeSsmlText(text), { rate: rateOpt });
+      firstByteTimer = setTimeout(() => {
+        if (!headersSent) {
+          audioStream.destroy(new Error('Edge TTS first-byte stall'));
+        }
+      }, 2100);
       const chunks: Buffer[] = [];
       for await (const rawChunk of audioStream) {
         const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
         if (buf.length === 0) continue;
         if (!headersSent) {
           headersSent = true;
+          if (firstByteTimer) {
+            clearTimeout(firstByteTimer);
+            firstByteTimer = null;
+          }
           res.statusCode = 200;
           res.setHeader('Content-Type', 'audio/mpeg');
           res.setHeader('Access-Control-Allow-Origin', '*');
@@ -274,6 +320,7 @@ async function streamEdgeNeuralMp3ToResponse(
         chunks.push(buf);
         res.write(buf);
       }
+      if (firstByteTimer) clearTimeout(firstByteTimer);
       if (headersSent) {
         clientLastActiveAt.set(safeVoice, Date.now());
         const full = Buffer.concat(chunks);
@@ -283,6 +330,7 @@ async function streamEdgeNeuralMp3ToResponse(
       }
       evictEdgeClient(safeVoice, tts);
     } catch {
+      if (firstByteTimer) clearTimeout(firstByteTimer);
       evictEdgeClient(safeVoice, tts);
       if (headersSent) {
         try { res.end(); } catch {}
@@ -294,14 +342,14 @@ async function streamEdgeNeuralMp3ToResponse(
 }
 
 function registerTtsMiddlewares(middlewares: any): void {
-  // Pre-warm primary voice pool on server startup so Turn 1 avoids cold WSS setup
-  replenishWarmPool('en-US-AvaMultilingualNeural');
+  // Pre-warm ultra-fast AriaNeural voice pool (~500ms TTFA) on server startup
+  replenishWarmPool('en-US-AriaNeural');
 
   // 1. Free Unlimited Microsoft Edge Neural HD Voice endpoint (Chunked Live Audio Streaming + Warm Socket Pool)
   middlewares.use('/api/neural-tts', async (req: any, res: any) => {
     try {
       const url = new URL(req.url || '', 'http://localhost');
-      const voice = url.searchParams.get('voice') || 'en-US-AvaMultilingualNeural';
+      const voice = url.searchParams.get('voice') || 'en-US-AriaNeural';
       if (url.searchParams.get('warmup') === '1') {
         replenishWarmPool(voice);
         res.statusCode = 204;
@@ -342,10 +390,10 @@ function registerTtsMiddlewares(middlewares: any): void {
       try {
         const defaultVoice =
           lang === 'en-US'
-            ? 'en-US-AvaMultilingualNeural'
+            ? 'en-US-AriaNeural'
             : lang === 'en-AU'
             ? 'en-AU-NatashaNeural'
-            : 'en-GB-SoniaNeural';
+            : 'en-GB-LibbyNeural';
         const neuralBuf = await synthesizeEdgeNeuralMp3(text, defaultVoice);
         if (neuralBuf && neuralBuf.length > 0) {
           res.setHeader('Content-Type', 'audio/mpeg');
