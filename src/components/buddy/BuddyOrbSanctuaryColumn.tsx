@@ -19,7 +19,7 @@ import type {
 } from '../../types/speakingBuddy';
 import type { OrbStateDescriptor } from '../../utils/buddyQaSuite';
 import {
-  KOKORO_NATURAL_VOICES,
+  GEMINI_TTS_VOICES,
   type BuddyVoiceConfig
 } from '../../utils/speech';
 import { BuddyEnergyOrb } from './BuddyEnergyOrb';
@@ -89,8 +89,8 @@ export const BuddyOrbSanctuaryColumn: React.FC<BuddyOrbSanctuaryColumnProps> = (
   onPauseSession,
   onFocusKeyboardInput
 }) => {
-  const voiceBadgeText = `Kokoro AI · ${
-    KOKORO_NATURAL_VOICES.find(v => v.id === buddyVoiceConfig.kokoroVoice)?.label || 'Heart (US)'
+  const voiceBadgeText = `Gemini TTS · ${
+    GEMINI_TTS_VOICES.find(v => v.id === buddyVoiceConfig.geminiVoice)?.label || 'Aoede'
   }`;
 
   return (

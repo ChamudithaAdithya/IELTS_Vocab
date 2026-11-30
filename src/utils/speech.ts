@@ -14,12 +14,25 @@ import {
   type KokoroVoiceDescriptor,
   type KokoroVoiceId
 } from './kokoroClient';
+import {
+  GEMINI_TTS_PRIMARY_MODEL,
+  GEMINI_TTS_VOICES,
+  getActiveGeminiTtsModel,
+  synthesizeGeminiTtsAudioBlob,
+  type GeminiTtsVoiceDescriptor,
+  type GeminiTtsVoiceName
+} from './geminiTtsClient';
 
 export {
+  GEMINI_TTS_PRIMARY_MODEL,
+  GEMINI_TTS_VOICES,
   KOKORO_NATURAL_VOICES,
+  getActiveGeminiTtsModel,
   getKokoroStatus,
   subscribeKokoroStatus,
   warmUpKokoroTts,
+  type GeminiTtsVoiceDescriptor,
+  type GeminiTtsVoiceName,
   type KokoroEngineStatus,
   type KokoroVoiceDescriptor,
   type KokoroVoiceId
@@ -1139,7 +1152,8 @@ export type FreeNeuralVoiceName =
   | 'en-AU-NatashaNeural';
 
 export interface BuddyVoiceConfig {
-  provider: 'kokoro' | 'neural-free' | 'standard';
+  provider: 'gemini-tts' | 'kokoro' | 'neural-free' | 'standard';
+  geminiVoice?: GeminiTtsVoiceName;
   kokoroVoice: KokoroVoiceId;
   freeNeuralVoice: FreeNeuralVoiceName;
   osVoiceURI?: string;
@@ -1162,10 +1176,11 @@ export const FREE_NEURAL_VOICES: Array<{
 ];
 
 const BUDDY_VOICE_CONFIG_KEY = 'lingo_buddy_voice_config_v1';
-const FAST_VOICE_MIGRATED_KEY = 'lingo_buddy_fast_voice_v2';
+const GEMINI_TTS_MIGRATED_KEY = 'lingo_buddy_gemini_tts_v1';
 
 export const DEFAULT_BUDDY_VOICE_CONFIG: BuddyVoiceConfig = {
-  provider: 'kokoro',
+  provider: 'gemini-tts',
+  geminiVoice: 'Aoede',
   kokoroVoice: 'af_heart',
   freeNeuralVoice: 'en-US-AriaNeural',
   osVoiceURI: '',
@@ -1178,9 +1193,23 @@ export function loadBuddyVoiceConfig(): BuddyVoiceConfig {
     const raw = localStorage.getItem(BUDDY_VOICE_CONFIG_KEY);
     if (!raw) return DEFAULT_BUDDY_VOICE_CONFIG;
     const parsed = JSON.parse(raw);
+    let resolvedProvider: BuddyVoiceConfig['provider'] =
+      parsed.provider === 'gemini-tts' ||
+      parsed.provider === 'kokoro' ||
+      parsed.provider === 'neural-free' ||
+      parsed.provider === 'standard'
+        ? parsed.provider
+        : 'gemini-tts';
+    // One-time migration: disable Kokoro / legacy providers and switch Lingo Buddy to Gemini 3.8 Flash-Lite TTS
+    if (localStorage.getItem(GEMINI_TTS_MIGRATED_KEY) !== '1') {
+      resolvedProvider = 'gemini-tts';
+      localStorage.setItem(GEMINI_TTS_MIGRATED_KEY, '1');
+    }
     return {
-      // Lingo Buddy exclusively uses Kokoro-82M with zero non-Kokoro fallbacks
-      provider: 'kokoro',
+      provider: resolvedProvider,
+      geminiVoice: GEMINI_TTS_VOICES.some(v => v.id === parsed.geminiVoice)
+        ? parsed.geminiVoice
+        : DEFAULT_BUDDY_VOICE_CONFIG.geminiVoice,
       kokoroVoice: KOKORO_NATURAL_VOICES.some(v => v.id === parsed.kokoroVoice)
         ? parsed.kokoroVoice
         : DEFAULT_BUDDY_VOICE_CONFIG.kokoroVoice,
@@ -1202,7 +1231,7 @@ export function saveBuddyVoiceConfig(config: BuddyVoiceConfig): void {
   if (typeof window === 'undefined') return;
   verifiedBrowserSpeechTier = 0;
   try {
-    localStorage.setItem(FAST_VOICE_MIGRATED_KEY, '1');
+    localStorage.setItem(GEMINI_TTS_MIGRATED_KEY, '1');
     localStorage.setItem(BUDDY_VOICE_CONFIG_KEY, JSON.stringify(config));
   } catch {}
 }
@@ -1471,6 +1500,104 @@ export async function playFreeNeuralSpeech(
 }
 
 /**
+ * Play Natural Gemini 3.8 Flash-Lite TTS (`gemini-3.8-flash-lite-tts`) using the user's Gemini API key,
+ * with live Crystal Orb waveform sync and zero Kokoro / OS fallback!
+ */
+export async function playGeminiTtsSpeech(
+  text: string,
+  options: {
+    voice?: GeminiTtsVoiceName;
+    apiKey?: string;
+    rate?: number;
+    onStart?: () => void;
+    onEnd?: () => void;
+    onError?: (err: any) => void;
+    onAudioLevel?: (level: number) => void;
+  } = {}
+): Promise<void> {
+  stopAllSpeech();
+
+  const cleanText = text.replace(/[*_#`~[\]]/g, '').trim();
+  if (!cleanText) {
+    options.onEnd?.();
+    return;
+  }
+
+  const voice: GeminiTtsVoiceName = options.voice || 'Aoede';
+  const effectiveRate = Math.max(0.75, Math.min(1.3, options.rate ?? 1.0));
+  const sessionId = ++currentSpeechSessionId;
+  isCloudAudioCancelled = false;
+
+  const controller = new AbortController();
+  currentTtsAbortController = controller;
+
+  const result = await synthesizeGeminiTtsAudioBlob({
+    text: cleanText,
+    voice,
+    apiKey: options.apiKey,
+    signal: controller.signal
+  });
+  if (currentTtsAbortController === controller) currentTtsAbortController = null;
+  if (sessionId !== currentSpeechSessionId || isCloudAudioCancelled) return;
+
+  if (!result.blob) {
+    options.onError?.(new Error(result.error || 'Gemini 3.8 Flash-Lite TTS synthesis failed.'));
+    return;
+  }
+
+  const wavBlob = result.blob;
+  const blobUrl = URL.createObjectURL(wavBlob);
+  currentBlobUrl = blobUrl;
+
+  const audio = preparePlaybackAudio(blobUrl);
+  audio.playbackRate = effectiveRate;
+
+  audio.onplay = () => {
+    audioUnlocked = true;
+    if (sessionId !== currentSpeechSessionId || isCloudAudioCancelled) {
+      audio.pause();
+      return;
+    }
+    startSafeAudioLevelMonitor(audio, wavBlob, options.onAudioLevel);
+    options.onStart?.();
+  };
+
+  audio.onended = () => {
+    cleanupTtsAnalyser();
+    options.onAudioLevel?.(0);
+    if (currentBlobUrl === blobUrl) {
+      try { URL.revokeObjectURL(blobUrl); } catch {}
+      currentBlobUrl = null;
+    }
+    if (currentAudioElement === audio) currentAudioElement = null;
+    if (sessionId === currentSpeechSessionId && !isCloudAudioCancelled) {
+      options.onEnd?.();
+    }
+  };
+
+  audio.onerror = () => {
+    cleanupTtsAnalyser();
+    options.onAudioLevel?.(0);
+    if (currentBlobUrl === blobUrl) {
+      try { URL.revokeObjectURL(blobUrl); } catch {}
+      currentBlobUrl = null;
+    }
+    if (currentAudioElement === audio) currentAudioElement = null;
+    if (sessionId === currentSpeechSessionId && !isCloudAudioCancelled) {
+      options.onError?.(new Error('Gemini TTS audio playback failed.'));
+    }
+  };
+
+  try {
+    await audio.play();
+  } catch (err: any) {
+    if (sessionId !== currentSpeechSessionId || isCloudAudioCancelled) return;
+    if (err && (err.name === 'AbortError' || err.message?.includes('interrupted'))) return;
+    options.onError?.(err);
+  }
+}
+
+/**
  * Play Kokoro-82M Natural Local Neural Voices (Heart, Bella, Nicole, Sarah, Michael, Emma UK, George UK, etc.)
  * via dedicated background WASM worker with live Crystal Orb waveform sync — ZERO non-Kokoro fallbacks!
  */
@@ -1676,11 +1803,13 @@ export interface RealtimeTtsQueue {
  */
 export function createRealtimeTtsQueue(options: {
   voiceConfig: BuddyVoiceConfig;
+  apiKey?: string;
   onTtsRequestStart?: () => void;
   onTtsFirstAudio?: (delivery: 'neural-stream' | 'neural-cache' | 'browser-speech') => void;
   onFirstStart?: () => void;
   onAllEnd?: () => void;
   onCancel?: () => void;
+  onError?: (err: Error) => void;
   onAudioLevel?: (level: number) => void;
 }): RealtimeTtsQueue {
   stopAllSpeech();
@@ -1849,6 +1978,7 @@ export function createRealtimeTtsQueue(options: {
       currentBlobUrl = blobUrl;
 
       const audio = preparePlaybackAudio(blobUrl);
+      audio.playbackRate = Math.max(0.75, Math.min(1.3, options.voiceConfig.rate || 1.0));
 
       const cleanupUrl = () => {
         cleanupTtsAnalyser();
@@ -2013,59 +2143,7 @@ export function createRealtimeTtsQueue(options: {
       }, { once: true });
     });
 
-  /**
-   * Quote-aware balanced splitter for Kokoro-82M pipelining:
-   *  - Keeps sentences <=74 chars intact as ONE smooth pass (NEVER chops `"You can say,"` into a stub!).
-   *  - Splits longer sentences (>74 chars) only outside quotes or at balanced >=28-char clause boundaries
-   *    so Phrase 0 starts playing fast while Phrase 1 synthesizes in parallel behind playback!
-   */
-  const splitForKokoroRealtimePipeline = (sentence: string, isFirstInQueue: boolean): string[] => {
-    const trimmed = sentence.trim();
-    const maxSingle = isFirstInQueue ? 72 : 105;
-    if (trimmed.length <= maxSingle) return [trimmed];
-
-    // Never split mid-quote inside a short/medium spoken recast (`You can say, "..."`)
-    if (/^(?:you\s+can\s+say|a\s+more\s+natural\s+way)/i.test(trimmed) && trimmed.length <= 96) {
-      return [trimmed];
-    }
-
-    const result: string[] = [];
-    let current = '';
-    let inQuotes = false;
-    const tokens = trimmed.split(/\s+/);
-
-    for (let i = 0; i < tokens.length; i++) {
-      const tok = tokens[i];
-      const quoteMarks = (tok.match(/["“”]/g) || []).length;
-      if (quoteMarks % 2 === 1) inQuotes = !inQuotes;
-
-      const candidate = current ? `${current} ${tok}` : tok;
-      const limit = result.length === 0 && isFirstInQueue ? 64 : 98;
-      const endsPunct = /[,;:\u2014]$/.test(tok);
-      const nextTok = tokens[i + 1] || '';
-      const nextIsConnector = /^(?:and|but|because|so|while|when|or)$/i.test(nextTok);
-
-      if (
-        !inQuotes &&
-        candidate.length >= 28 &&
-        i < tokens.length - 2 &&
-        (endsPunct || (candidate.length >= 44 && nextIsConnector) || candidate.length >= limit)
-      ) {
-        result.push(candidate);
-        current = '';
-      } else {
-        current = candidate;
-      }
-    }
-    if (current) {
-      if (result.length > 0 && current.length < 16) {
-        result[result.length - 1] = `${result[result.length - 1]} ${current}`;
-      } else {
-        result.push(current);
-      }
-    }
-    return result.length > 0 ? result : [trimmed];
-  };
+  let lastGeminiError: string | undefined;
 
   const pump = async () => {
     if (isPlayingLoop) return;
@@ -2080,11 +2158,13 @@ export function createRealtimeTtsQueue(options: {
           if (!isAlive()) return;
         }
 
-        // Pure Kokoro-82M pipeline — NO Edge Neural or Browser SpeechSynthesis fallbacks!
+        // Pure Gemini 3.8 Flash-Lite TTS pipeline (Kokoro disabled, zero OS fallback)
         const blob = await current.promise;
         if (!isAlive()) return;
         if (blob) {
           await playBlobOnce(blob);
+        } else if (lastGeminiError && idxNow === 0) {
+          options.onError?.(new Error(lastGeminiError));
         }
       }
     } finally {
@@ -2103,23 +2183,23 @@ export function createRealtimeTtsQueue(options: {
       if (!clean || !isAlive()) return;
       markReqStart();
 
-      const parts = splitForKokoroRealtimePipeline(clean, items.length === 0);
-      for (const part of parts) {
-        if (!part || !isAlive()) continue;
-        const idx = items.length;
-        items.push({
-          text: part,
-          index: idx,
-          directStreamOnly: false,
-          promise: synthesizeKokoroWavBlob(
-            part,
-            options.voiceConfig.kokoroVoice,
-            options.voiceConfig.rate,
-            controller.signal,
-            idx === 0 ? (d) => markFirstAudio(d) : undefined
-          )
-        });
-      }
+      const idx = items.length;
+      const voice = options.voiceConfig.geminiVoice || 'Aoede';
+      items.push({
+        text: clean,
+        index: idx,
+        directStreamOnly: false,
+        promise: synthesizeGeminiTtsAudioBlob({
+          text: clean,
+          voice,
+          apiKey: options.apiKey,
+          signal: controller.signal,
+          onFirstByte: idx === 0 ? (d) => markFirstAudio(d) : undefined
+        }).then((res) => {
+          if (res.error) lastGeminiError = res.error;
+          return res.blob;
+        })
+      });
       void pump();
     },
     markStreamDone() {

@@ -46,7 +46,7 @@ import {
   PRONUNCIATION_DRILL_BANK,
   SINHALA_TRANSFER_GUIDE
 } from '../../utils/buddySpeechCoach';
-import { loadBuddyVoiceConfig, playKokoroSpeech, stopSpeech } from '../../utils/speech';
+import { loadBuddyVoiceConfig, playGeminiTtsSpeech, stopSpeech } from '../../utils/speech';
 
 export interface BuddyLearningPanelProps {
   analytics: BuddyLearningAnalytics;
@@ -148,10 +148,9 @@ export const BuddyLearningPanel: React.FC<BuddyLearningPanelProps> = ({
     stopSpeech();
     setSpeakingId(id);
     const vCfg = loadBuddyVoiceConfig();
-    void playKokoroSpeech(text, {
-      voice: vCfg.kokoroVoice,
+    void playGeminiTtsSpeech(text, {
+      voice: vCfg.geminiVoice || 'Aoede',
       rate,
-      strictNoFallback: true,
       onStart: () => setSpeakingId(id),
       onEnd: () => setSpeakingId(null),
       onError: () => setSpeakingId(null)

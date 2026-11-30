@@ -69,17 +69,17 @@ import {
 } from '../../utils/audioConditioner';
 import {
   createRealtimeTtsQueue,
+  GEMINI_TTS_PRIMARY_MODEL,
+  GEMINI_TTS_VOICES,
+  getActiveGeminiTtsModel,
   getEnglishVoices,
   getKokoroStatus,
   isMobileBrowser,
-  KOKORO_NATURAL_VOICES,
   loadBuddyVoiceConfig,
-  playKokoroSpeech,
+  playGeminiTtsSpeech,
   saveBuddyVoiceConfig,
   stopSpeech,
-  subscribeKokoroStatus,
   unlockAudioOutput,
-  warmUpKokoroTts,
   type AppVoiceOption,
   type BuddyVoiceConfig,
   type KokoroEngineStatus,
@@ -175,7 +175,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
   const [buddyVoiceConfig, setBuddyVoiceConfig] = useState<BuddyVoiceConfig>(() =>
     loadBuddyVoiceConfig()
   );
-  const [kokoroStatus, setKokoroStatus] = useState<KokoroEngineStatus>(() => getKokoroStatus());
+  const [kokoroStatus] = useState<KokoroEngineStatus>(() => getKokoroStatus());
   const [osVoiceOptions, setOsVoiceOptions] = useState<AppVoiceOption[]>(() =>
     getEnglishVoices().filter(v => !v.isCloud)
   );
@@ -187,10 +187,9 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
   const updateBuddyVoiceConfig = (patch: Partial<BuddyVoiceConfig>) => {
     setVoiceTestFeedback(null);
     setBuddyVoiceConfig(prev => {
-      const next: BuddyVoiceConfig = { ...prev, ...patch, provider: 'kokoro' };
+      const next: BuddyVoiceConfig = { ...prev, ...patch, provider: 'gemini-tts' };
       buddyVoiceConfigRef.current = next;
       saveBuddyVoiceConfig(next);
-      warmUpKokoroTts(next.kokoroVoice);
       return next;
     });
   };
@@ -404,9 +403,6 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
   }, [activeSession?.messages.length, liveInterimText, streamingBuddyMsgId]);
 
   useEffect(() => {
-    const unsubKokoro = subscribeKokoroStatus(status => {
-      setKokoroStatus(status);
-    });
     const refreshOsVoices = () => {
       const list = getEnglishVoices().filter(v => !v.isCloud);
       if (list.length > 0) setOsVoiceOptions(list);
@@ -416,14 +412,12 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
       window.speechSynthesis.addEventListener?.('voiceschanged', refreshOsVoices);
     }
 
-    // Pre-warm Kokoro-82M + selected voice `.bin` immediately on mount AND warm Gemini Flash-Lite!
-    warmUpKokoroTts(buddyVoiceConfigRef.current.kokoroVoice);
+    // Warm Gemini HTTP/2 fast Flash connection on mount (Kokoro disabled)
     const existingKey = apiKey || loadApiKey();
     if (existingKey) {
       warmUpGeminiVoiceConnection(existingKey);
     }
     return () => {
-      unsubKokoro();
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.removeEventListener?.('voiceschanged', refreshOsVoices);
       }
@@ -541,10 +535,15 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
     const q = createRealtimeTtsQueue({
       voiceConfig: {
         ...vCfg,
+        provider: 'gemini-tts',
         rate: vCfg.rate || pCfg.speechRate
       },
+      apiKey: apiKey || loadApiKey(),
       onAudioLevel: (lvl) => {
         audioLevelRef.current = lvl;
+      },
+      onError: (err) => {
+        setStatusNotice(err.message);
       },
       onFirstStart: () => {
         setIsBuddySpeaking(true);
@@ -577,26 +576,34 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
     q.markStreamDone();
   };
 
-  /** Strict Kokoro-82M voice preview in Settings (zero fallbacks) */
+  /** Strict Gemini 3.8 Flash-Lite TTS voice preview in Settings (Kokoro disabled) */
   const handleTestSelectedVoice = () => {
     unlockAudioOutput();
     stopSpeech();
     const vCfg = buddyVoiceConfigRef.current;
     const sample = "Hi there! I'm Lingo Buddy. How has your day been going so far?";
-    const vMeta = KOKORO_NATURAL_VOICES.find(v => v.id === vCfg.kokoroVoice);
-    const label = vMeta?.label || vCfg.kokoroVoice;
+    const voiceId = vCfg.geminiVoice || 'Aoede';
+    const vMeta = GEMINI_TTS_VOICES.find(v => v.id === voiceId);
+    const label = vMeta?.label || voiceId;
+    const activeKey = apiKey || loadApiKey();
+
+    if (!activeKey) {
+      setVoiceTestFeedback({
+        tone: 'error',
+        message: 'Connect your Gemini API key first (click API Key above) to play Gemini 3.8 Flash-Lite TTS.'
+      });
+      setIsApiModalOpen(true);
+      return;
+    }
 
     setVoiceTestFeedback({
       tone: 'loading',
-      message:
-        kokoroStatus.state === 'ready'
-          ? `Synthesizing Kokoro · ${label}...`
-          : `Loading Kokoro-82M & synthesizing ${label} (~86 MB cached once)...`
+      message: `Synthesizing ${GEMINI_TTS_PRIMARY_MODEL} · ${label}...`
     });
-    void playKokoroSpeech(sample, {
-      voice: vCfg.kokoroVoice,
+    void playGeminiTtsSpeech(sample, {
+      voice: voiceId,
+      apiKey: activeKey,
       rate: vCfg.rate,
-      strictNoFallback: true,
       onAudioLevel: (lvl) => {
         audioLevelRef.current = lvl;
       },
@@ -605,7 +612,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
         setOrbState('speaking');
         setVoiceTestFeedback({
           tone: 'ok',
-          message: `✓ Playing Kokoro AI · ${label}`
+          message: `✓ Playing ${getActiveGeminiTtsModel()} · ${label}`
         });
       },
       onEnd: () => {
@@ -619,7 +626,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
         setOrbState('idle');
         setVoiceTestFeedback({
           tone: 'error',
-          message: `Kokoro-82M error: ${err?.message || 'failed to synthesize audio on this browser.'}`
+          message: `Gemini TTS error: ${err?.message || 'failed to synthesize audio.'}`
         });
       }
     });
@@ -851,11 +858,6 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
     }
     inFlightTurnSigRef.current = dedupSig;
 
-    // Ensure Kokoro-82M worker + voice embedding are awake right as AI request begins!
-    if (voiceOutputEnabledRef.current) {
-      warmUpKokoroTts(buddyVoiceConfigRef.current.kokoroVoice);
-    }
-
     const speechEndAnchor = params.speechPerf?.speechEnd ?? nowPerf();
     const pMarks: BuddyTurnPerfTimestamps = {
       speechStart: params.speechPerf?.speechStart ?? speechEndAnchor,
@@ -1002,7 +1004,14 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
 
     if (voiceOutputEnabledRef.current && activeSessionRef.current?.id === packet.sessionId) {
       ttsQueue = createRealtimeTtsQueue({
-        voiceConfig: buddyVoiceConfigRef.current,
+        voiceConfig: {
+          ...buddyVoiceConfigRef.current,
+          provider: 'gemini-tts'
+        },
+        apiKey: apiKey || loadApiKey(),
+        onError: (err) => {
+          setStatusNotice(err.message);
+        },
         onAudioLevel: (lvl) => {
           audioLevelRef.current = lvl;
         },
@@ -1561,11 +1570,6 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
     stopSpeech();
     setIsBuddySpeaking(false);
     setStatusNotice(initialNotice || null);
-
-    // Pre-warm Kokoro-82M worker + voice embedding while the user speaks!
-    if (voiceOutputEnabledRef.current) {
-      warmUpKokoroTts(buddyVoiceConfigRef.current.kokoroVoice);
-    }
 
     const SpeechRecognition =
       typeof window !== 'undefined'

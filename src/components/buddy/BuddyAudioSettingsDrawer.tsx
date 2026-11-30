@@ -2,11 +2,12 @@ import React from 'react';
 import { Radio, RefreshCw, Sparkles, Volume2, X } from 'lucide-react';
 import type { BuddySpeechEngine } from '../../types/speakingBuddy';
 import {
-  KOKORO_NATURAL_VOICES,
+  GEMINI_TTS_PRIMARY_MODEL,
+  GEMINI_TTS_VOICES,
   type AppVoiceOption,
   type BuddyVoiceConfig,
-  type KokoroEngineStatus,
-  type KokoroVoiceId
+  type GeminiTtsVoiceName,
+  type KokoroEngineStatus
 } from '../../utils/speech';
 
 export interface BuddyAudioSettingsDrawerProps {
@@ -135,47 +136,37 @@ export const BuddyAudioSettingsDrawer: React.FC<BuddyAudioSettingsDrawerProps> =
         </div>
       </div>
 
-      {/* Row 2: Dedicated Kokoro-82M Natural AI Voice Picker (Zero Fallbacks) + Speed + Live Tester */}
+      {/* Row 2: Gemini 3.8 Flash-Lite TTS Natural AI Voice Picker (Kokoro Disabled) + Speed + Live Tester */}
       <div className="max-w-6xl mx-auto pt-3 border-t border-slate-100 space-y-2.5">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
           <div className="md:col-span-9 space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-violet-700">
-                Kokoro-82M Natural AI Voice (12 US & UK Voices · Pure Local Neural, No Fallback)
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-blue-700">
+                Gemini Natural AI Voice · <code className="font-mono normal-case">{GEMINI_TTS_PRIMARY_MODEL}</code> (Kokoro Disabled)
               </span>
               <span
                 className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                  kokoroStatus.state === 'ready'
+                  apiKey
                     ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                    : kokoroStatus.state === 'loading'
-                    ? 'bg-violet-50 text-violet-700 border-violet-200 animate-pulse'
-                    : kokoroStatus.state === 'error'
-                    ? 'bg-rose-50 text-rose-700 border-rose-200'
-                    : 'bg-slate-50 text-slate-600 border-slate-200'
+                    : 'bg-amber-50 text-amber-800 border-amber-200'
                 }`}
               >
-                {kokoroStatus.state === 'ready'
-                  ? `✓ Ready (${kokoroStatus.backend === 'webgpu' ? 'WebGPU' : 'WASM'})`
-                  : kokoroStatus.state === 'loading'
-                  ? `Loading ${kokoroStatus.progress}%`
-                  : kokoroStatus.state === 'error'
-                  ? 'Load Error'
-                  : 'Warming Up'}
+                {apiKey ? '✓ Gemini TTS Ready' : 'Connect API Key Required'}
               </span>
             </div>
 
             <select
-              value={buddyVoiceConfig.kokoroVoice}
+              value={buddyVoiceConfig.geminiVoice || 'Aoede'}
               onChange={(e) =>
                 onUpdateBuddyVoiceConfig({
-                  provider: 'kokoro',
-                  kokoroVoice: e.target.value as KokoroVoiceId
+                  provider: 'gemini-tts',
+                  geminiVoice: e.target.value as GeminiTtsVoiceName
                 })
               }
-              aria-label="Kokoro Natural Voice"
-              className="w-full bg-violet-50/70 border border-violet-200 rounded-xl px-3 py-2 text-xs font-semibold text-violet-950 focus:outline-none focus:border-violet-500 cursor-pointer"
+              aria-label="Gemini Natural AI Voice"
+              className="w-full bg-blue-50/70 border border-blue-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-900 focus:outline-none focus:border-blue-500 cursor-pointer"
             >
-              {KOKORO_NATURAL_VOICES.map(v => (
+              {GEMINI_TTS_VOICES.map(v => (
                 <option key={v.id} value={v.id}>
                   {v.label} · {v.gender} · {v.trait}
                 </option>
@@ -187,7 +178,7 @@ export const BuddyAudioSettingsDrawer: React.FC<BuddyAudioSettingsDrawerProps> =
             <div className="flex-1 space-y-1">
               <div className="flex items-center justify-between text-[10px] font-bold text-slate-500 uppercase">
                 <span>Speed</span>
-                <span className="font-mono text-violet-700">{buddyVoiceConfig.rate.toFixed(2)}×</span>
+                <span className="font-mono text-blue-700">{buddyVoiceConfig.rate.toFixed(2)}×</span>
               </div>
               <input
                 type="range"
@@ -197,40 +188,24 @@ export const BuddyAudioSettingsDrawer: React.FC<BuddyAudioSettingsDrawerProps> =
                 value={buddyVoiceConfig.rate}
                 onChange={(e) =>
                   onUpdateBuddyVoiceConfig({
-                    provider: 'kokoro',
+                    provider: 'gemini-tts',
                     rate: parseFloat(e.target.value)
                   })
                 }
-                className="w-full accent-violet-600 cursor-pointer"
+                className="w-full accent-blue-600 cursor-pointer"
               />
             </div>
             <button
               type="button"
               onClick={onTestSelectedVoice}
-              className="py-2 px-3 rounded-xl bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-700 hover:to-fuchsia-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs cursor-pointer shrink-0"
-              title="Test this Kokoro-82M voice right now"
+              className="py-2 px-3 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs cursor-pointer shrink-0"
+              title="Test Gemini 3.8 Flash-Lite TTS voice right now"
             >
               <Volume2 className="w-3.5 h-3.5" />
               <span>Test Voice</span>
             </button>
           </div>
         </div>
-
-        {/* Live Kokoro Download Progress Bar or Voice Test Verification Banner */}
-        {kokoroStatus.state === 'loading' && (
-          <div className="space-y-1 bg-violet-50/80 border border-violet-200 rounded-xl px-3 py-2 text-[11px] text-violet-900">
-            <div className="flex items-center justify-between font-semibold">
-              <span>{kokoroStatus.detail}</span>
-              <span>{kokoroStatus.progress}%</span>
-            </div>
-            <div className="w-full h-1.5 rounded-full bg-violet-200/70 overflow-hidden">
-              <div
-                className="h-full bg-gradient-to-r from-violet-600 to-fuchsia-600 transition-all duration-300"
-                style={{ width: `${Math.max(4, kokoroStatus.progress)}%` }}
-              />
-            </div>
-          </div>
-        )}
 
         {voiceTestFeedback && (
           <div
