@@ -351,6 +351,7 @@ function registerTtsMiddlewares(middlewares: any): void {
     if (!isIOS && !urlPath.startsWith('/api/')) {
       res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
       res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     }
     next();
   });
