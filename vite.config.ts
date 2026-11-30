@@ -342,6 +342,19 @@ async function streamEdgeNeuralMp3ToResponse(
 }
 
 function registerTtsMiddlewares(middlewares: any): void {
+  // Enable Cross-Origin Isolation (`SharedArrayBuffer`) on non-iOS browsers so Kokoro-82M WASM
+  // runs multi-threaded SIMD across CPU cores instead of throttling to 1 single thread!
+  middlewares.use((req: any, res: any, next: any) => {
+    const ua = String(req.headers?.['user-agent'] || '');
+    const isIOS = /iPad|iPhone|iPod/i.test(ua);
+    const urlPath = String(req.url || '');
+    if (!isIOS && !urlPath.startsWith('/api/')) {
+      res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+      res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
+    }
+    next();
+  });
+
   // Pre-warm ultra-fast AriaNeural voice pool (~500ms TTFA) on server startup
   replenishWarmPool('en-US-AriaNeural');
 

@@ -230,11 +230,11 @@ function getOrCreateKokoroWorker(): Worker | null {
   }
 }
 
-export function warmUpKokoroTts(): void {
+export function warmUpKokoroTts(voice: KokoroVoiceId = 'af_heart'): void {
   const w = getOrCreateKokoroWorker();
   if (!w) return;
   ensureWorkerWatchdog();
-  w.postMessage({ type: 'warmup' });
+  w.postMessage({ type: 'warmup', voice });
 }
 
 export async function synthesizeKokoroWavBlob(

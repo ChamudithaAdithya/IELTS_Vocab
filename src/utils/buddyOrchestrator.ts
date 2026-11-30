@@ -261,13 +261,13 @@ export async function orchestrateBuddyTurn(params: {
     ? { spokenCorrection: '', correctionRequired: false, correctionType: 'none' as const }
     : buildSpokenCorrection(quickLocalGrammar, intensity);
 
-  // When Gemini Cloud is connected, only pre-emit Tier-1 regex recasts on short (<= 6 words), high-confidence turns
-  // so multi-clause sentences let Gemini speak the COMPLETE corrected sentence instead of a partial regex fix!
+  // Start Kokoro TTS synthesis at t=1ms whenever Tier-1 catches high-confidence grammar mistakes (up to 16 words)
+  // so Kokoro synthesizes the recast IN PARALLEL while Gemini streams the conversational follow-up!
   const useTier1PreEmit =
     !hasCloudKey ||
     (rawQuickRecast.correctionRequired &&
-      turnWordCount <= 6 &&
-      quickLocalGrammar.mistakes.every(m => m.confidence >= 0.95));
+      turnWordCount <= 16 &&
+      quickLocalGrammar.mistakes.every(m => m.confidence >= 0.94));
 
   const quickRecast = useTier1PreEmit
     ? rawQuickRecast

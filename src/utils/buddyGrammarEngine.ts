@@ -20,6 +20,7 @@ import {
   extractPronunciationSpotlights
 } from './buddySpeechCoach';
 import {
+  applyZeroLatencyThinkingConfig,
   discoverFastVoiceModelsForKey,
   getFastVoiceModelCandidates,
   markDeadGeminiModel,
@@ -704,9 +705,7 @@ Respond STRICTLY in valid JSON matching this schema:
         temperature: 0.12,
         responseMimeType: 'application/json'
       };
-      if (candidateModel.startsWith('gemini-2.5-flash')) {
-        generationConfig.thinkingConfig = { thinkingBudget: 0 };
-      }
+      applyZeroLatencyThinkingConfig(generationConfig, candidateModel);
 
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidateModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
       const response = await fetch(url, {

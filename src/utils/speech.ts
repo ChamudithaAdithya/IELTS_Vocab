@@ -2005,53 +2005,56 @@ export function createRealtimeTtsQueue(options: {
     });
 
   /**
-   * Splits long sentences into natural bite-sized phrases for Kokoro-82M pipelining:
-   *  - Head phrase targets ~24–52 chars so ISTFTNet finishes Segment 0 in ~300–550ms!
-   *  - Subsequent phrases stay <=95 chars and synthesize in the background while Phrase 0 plays!
+   * Quote-aware balanced splitter for Kokoro-82M pipelining:
+   *  - Keeps sentences <=74 chars intact as ONE smooth pass (NEVER chops `"You can say,"` into a stub!).
+   *  - Splits longer sentences (>74 chars) only outside quotes or at balanced >=28-char clause boundaries
+   *    so Phrase 0 starts playing fast while Phrase 1 synthesizes in parallel behind playback!
    */
   const splitForKokoroRealtimePipeline = (sentence: string, isFirstInQueue: boolean): string[] => {
     const trimmed = sentence.trim();
-    const maxTarget = isFirstInQueue ? 54 : 95;
-    if (trimmed.length <= maxTarget) return [trimmed];
+    const maxSingle = isFirstInQueue ? 72 : 105;
+    if (trimmed.length <= maxSingle) return [trimmed];
 
-    const clauses = trimmed.match(/[^,;:\u2014]+[,;:\u2014]?/g) || [trimmed];
+    // Never split mid-quote inside a short/medium spoken recast (`You can say, "..."`)
+    if (/^(?:you\s+can\s+say|a\s+more\s+natural\s+way)/i.test(trimmed) && trimmed.length <= 96) {
+      return [trimmed];
+    }
+
     const result: string[] = [];
     let current = '';
+    let inQuotes = false;
+    const tokens = trimmed.split(/\s+/);
 
-    for (const rawClause of clauses) {
-      const clause = rawClause.trim();
-      if (!clause) continue;
-      const limit = result.length === 0 && isFirstInQueue ? 54 : 95;
-      const candidate = current ? `${current} ${clause}` : clause;
-      if (candidate.length <= limit) {
-        current = candidate;
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      const quoteMarks = (tok.match(/["“”]/g) || []).length;
+      if (quoteMarks % 2 === 1) inQuotes = !inQuotes;
+
+      const candidate = current ? `${current} ${tok}` : tok;
+      const limit = result.length === 0 && isFirstInQueue ? 64 : 98;
+      const endsPunct = /[,;:\u2014]$/.test(tok);
+      const nextTok = tokens[i + 1] || '';
+      const nextIsConnector = /^(?:and|but|because|so|while|when|or)$/i.test(nextTok);
+
+      if (
+        !inQuotes &&
+        candidate.length >= 28 &&
+        i < tokens.length - 2 &&
+        (endsPunct || (candidate.length >= 44 && nextIsConnector) || candidate.length >= limit)
+      ) {
+        result.push(candidate);
+        current = '';
       } else {
-        if (current) {
-          result.push(current);
-          current = '';
-        }
-        if (clause.length <= (result.length === 0 && isFirstInQueue ? 58 : 95)) {
-          current = clause;
-        } else {
-          // Split long punctuation-free clause at natural conjunction/preposition near target
-          const words = clause.split(/\s+/);
-          let buf = '';
-          for (const w of words) {
-            const nextLimit = result.length === 0 && isFirstInQueue ? 52 : 95;
-            const nextBuf = buf ? `${buf} ${w}` : w;
-            const isConnector = /^(?:and|but|because|so|while|when|with|about|for|that|which|where|or)$/i.test(w);
-            if (buf.length >= 24 && (nextBuf.length > nextLimit || (isConnector && buf.length >= 30))) {
-              result.push(buf);
-              buf = w;
-            } else {
-              buf = nextBuf;
-            }
-          }
-          if (buf) current = buf;
-        }
+        current = candidate;
       }
     }
-    if (current) result.push(current);
+    if (current) {
+      if (result.length > 0 && current.length < 16) {
+        result[result.length - 1] = `${result[result.length - 1]} ${current}`;
+      } else {
+        result.push(current);
+      }
+    }
     return result.length > 0 ? result : [trimmed];
   };
 

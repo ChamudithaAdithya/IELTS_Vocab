@@ -62,6 +62,37 @@
             event.stopPropagation();
           }
         });
+
+        // Enable Cross-Origin Isolation (`SharedArrayBuffer` -> 8-thread Kokoro WASM SIMD) on static hosts
+        // such as GitHub Pages. Skipped on iOS WebKit (which lacks `COEP: credentialless` and uses 1 thread).
+        try {
+          var ua = navigator.userAgent || '';
+          var isIOS = /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+          if (
+            !isIOS &&
+            window.crossOriginIsolated === false &&
+            window.isSecureContext &&
+            'serviceWorker' in navigator
+          ) {
+            navigator.serviceWorker.register('./coi-serviceworker.js').then(function(reg) {
+              function reloadOnce() {
+                try {
+                  if (!sessionStorage.getItem('coi_sw_reloaded_v1')) {
+                    sessionStorage.setItem('coi_sw_reloaded_v1', '1');
+                    window.location.reload();
+                  }
+                } catch (e) {}
+              }
+              if (reg.active && !navigator.serviceWorker.controller) {
+                reloadOnce();
+              } else if (reg.installing) {
+                reg.installing.addEventListener('statechange', function() {
+                  if (this.state === 'activated') reloadOnce();
+                });
+              }
+            }).catch(function() {});
+          }
+        } catch (e) {}
       })();
     </script>
     <link rel="preconnect" href="https://fonts.googleapis.com">

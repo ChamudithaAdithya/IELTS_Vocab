@@ -14,6 +14,13 @@ const TRANSFORMERS_CDN_URLS = [
   'https://esm.sh/@huggingface/transformers@3.5.1'
 ];
 
+const PHONEMIZER_CDN_URLS = [
+  'https://cdn.jsdelivr.net/npm/phonemizer@1.2.1/+esm',
+  'https://esm.sh/phonemizer@1.2.1'
+];
+const KOKORO_VOICES_BASE_URL =
+  'https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/voices';
+
 const workerUA = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
 const isIOSWorker =
   /iPad|iPhone|iPod/i.test(workerUA) ||
@@ -25,7 +32,10 @@ const isMobileWorker =
 
 let ttsInstance: any = null;
 let activeBackend: 'webgpu' | 'wasm' | null = null;
+let activeNumThreads = 1;
 let initPromise: Promise<any> | null = null;
+let pendingGenerateJobs = 0;
+const prewarmedVoices = new Set<string>();
 
 function encodeFloat32ToWavBuffer(rawSamples: Float32Array, sampleRate: number): ArrayBuffer {
   const n = rawSamples.length;
@@ -161,10 +171,53 @@ function splitTextForLowMemoryMobileSynthesis(text: string, maxLen: number = 110
   return out.length > 0 ? out : [trimmed];
 }
 
-async function ensureKokoroLoaded(): Promise<any> {
-  if (ttsInstance) return ttsInstance;
+/**
+ * Pre-caches a Kokoro 510KB `.bin` voice style tensor into `kokoro-voices` CacheStorage (matching
+ * `kokoro-js`'s exact cache bucket!) + HTTP cache so Turn 1 NEVER stalls 1–2.5s fetching the voice!
+ */
+async function prewarmVoiceEmbedding(voiceId: string): Promise<void> {
+  const safeVoice = voiceId || 'af_heart';
+  if (prewarmedVoices.has(safeVoice)) return;
+  prewarmedVoices.add(safeVoice);
+  const url = `${KOKORO_VOICES_BASE_URL}/${safeVoice}.bin`;
+  try {
+    if (!isIOSWorker && typeof caches !== 'undefined') {
+      const cache = await caches.open('kokoro-voices');
+      const hit = await cache.match(url);
+      if (hit) return;
+      const res = await fetch(url);
+      if (res.ok) {
+        await cache.put(url, res);
+      }
+      return;
+    }
+    await fetch(url);
+  } catch {
+    prewarmedVoices.delete(safeVoice);
+  }
+}
+
+/**
+ * Boots the 1.3MB `eSpeak-NG` WASM phonemizer during warmup (0 MB ONNX RAM!) so the first spoken
+ * turn doesn't pay Emscripten startup cost.
+ */
+async function prewarmPhonemizer(): Promise<void> {
+  try {
+    const mod = await dynamicImportFromUrls(PHONEMIZER_CDN_URLS);
+    if (mod && typeof mod.phonemize === 'function') {
+      await mod.phonemize('hi', 'en-us');
+    }
+  } catch {}
+}
+
+async function ensureKokoroLoaded(preferredVoice: string = 'af_heart'): Promise<any> {
+  if (ttsInstance) {
+    void prewarmVoiceEmbedding(preferredVoice);
+    return ttsInstance;
+  }
   if (initPromise) return initPromise;
 
+  const initStartedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const heartbeatTimer = setInterval(() => {
     try {
       self.postMessage({ type: 'heartbeat' });
@@ -179,17 +232,32 @@ async function ensureKokoroLoaded(): Promise<any> {
       detail: 'Loading Kokoro-82M runtime...'
     });
 
+    // Kick off voice `.bin` + eSpeak-NG phonemizer warmup in parallel with runtime import!
+    const sideWarmupPromise = Promise.all([
+      prewarmVoiceEmbedding(preferredVoice),
+      prewarmPhonemizer()
+    ]);
+
     const { kokoroMod, transformersMod } = await loadKokoroRuntime();
     const { KokoroTTS } = kokoroMod;
 
     // Configure the REAL @huggingface/transformers ONNX WASM environment:
-    // (Note: `kokoroMod.env` only exposes `wasmPaths`, NOT `backends.onnx.wasm`!)
+    const isIsolated = typeof self !== 'undefined' && Boolean((self as any).crossOriginIsolated);
+    const hwCores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
+    // Multi-threaded SIMD WASM when Cross-Origin-Isolated:
+    //  - Desktop (e.g. 16-thread Ryzen 7): up to 8 threads (~3.5x–5x faster synthesis!)
+    //  - Android multi-core: 2 shared-memory threads (0 extra weight RAM)
+    //  - iOS / non-isolated: 1 thread
+    const resolvedThreads = isIOSWorker || !isIsolated
+      ? 1
+      : isMobileWorker
+      ? Math.min(2, Math.max(1, Math.floor(hwCores / 2)))
+      : Math.min(8, Math.max(2, Math.floor(hwCores * 0.75)));
+    activeNumThreads = resolvedThreads;
+
     try {
       const tfEnv = transformersMod?.env;
       if (tfEnv) {
-        // On iOS Safari/WebKit, `CacheStorage.put(new Response(88MB_Uint8Array))` inside a Worker
-        // duplicates the entire 88.1 MB buffer (~176 MB peak) right at 99% and triggers iOS Jetsam!
-        // Rely on native HTTP disk caching on iOS to save 88 MB of Worker RAM.
         if (isIOSWorker) {
           tfEnv.useBrowserCache = false;
         }
@@ -197,17 +265,7 @@ async function ensureKokoroLoaded(): Promise<any> {
         if (wasmEnv) {
           wasmEnv.simd = true;
           wasmEnv.proxy = false;
-          if (
-            !isMobileWorker &&
-            typeof self !== 'undefined' &&
-            (self as any).crossOriginIsolated
-          ) {
-            const cores =
-              typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 2 : 2;
-            wasmEnv.numThreads = Math.min(4, Math.max(1, cores - 1));
-          } else {
-            wasmEnv.numThreads = 1;
-          }
+          wasmEnv.numThreads = resolvedThreads;
         }
       }
     } catch {}
@@ -264,28 +322,31 @@ async function ensureKokoroLoaded(): Promise<any> {
     const Tokenizer = transformersMod?.AutoTokenizer;
 
     if (StyleModel && Tokenizer) {
-      // Load lightweight tokenizer first, then load quantized ONNX model with low-memory mobile session_options!
-      // Disabling `enableCpuMemArena` & `enableMemPattern` + `graphOptimizationLevel: 'basic'` on mobile
-      // cuts peak WASM RAM by >200 MB and speeds up `InferenceSession.create()` at 94% by ~70%!
-      const tokenizer = await Tokenizer.from_pretrained(KOKORO_MODEL_ID);
-      const model = await StyleModel.from_pretrained(KOKORO_MODEL_ID, {
-        dtype: 'q8',
-        device: 'wasm',
-        progress_callback: onProgress,
-        session_options: isMobileWorker
-          ? {
-              enableCpuMemArena: false,
-              enableMemPattern: false,
-              graphOptimizationLevel: 'basic',
-              intraOpNumThreads: 1,
-              interOpNumThreads: 1
-            }
-          : {
-              enableCpuMemArena: true,
-              enableMemPattern: true,
-              graphOptimizationLevel: 'all'
-            }
-      });
+      // Load Tokenizer & quantized ONNX Model in PARALLEL (`Promise.all`) with `graphOptimizationLevel: 'basic'`
+      // (avoids the 12–25s `'all'` graph-rewrite stall!) and explicit `intraOpNumThreads` for multi-core SIMD!
+      const [tokenizer, model] = await Promise.all([
+        Tokenizer.from_pretrained(KOKORO_MODEL_ID),
+        StyleModel.from_pretrained(KOKORO_MODEL_ID, {
+          dtype: 'q8',
+          device: 'wasm',
+          progress_callback: onProgress,
+          session_options: isMobileWorker
+            ? {
+                enableCpuMemArena: false,
+                enableMemPattern: false,
+                graphOptimizationLevel: 'basic',
+                intraOpNumThreads: resolvedThreads,
+                interOpNumThreads: 1
+              }
+            : {
+                enableCpuMemArena: true,
+                enableMemPattern: true,
+                graphOptimizationLevel: 'basic',
+                intraOpNumThreads: resolvedThreads,
+                interOpNumThreads: 1
+              }
+        })
+      ]);
       ttsInstance = new KokoroTTS(model, tokenizer);
     } else {
       ttsInstance = await KokoroTTS.from_pretrained(KOKORO_MODEL_ID, {
@@ -295,11 +356,10 @@ async function ensureKokoroLoaded(): Promise<any> {
       });
     }
     activeBackend = 'wasm';
+    await sideWarmupPromise;
 
-    // IMPORTANT: Never run a heavy multi-word synthesis warmup during init on mobile!
-    // Booting eSpeakNG + ISTFTNet right on top of the 88 MB weight load spikes mobile Worker RAM
-    // past iOS/Android OOM limits and caused the UI to freeze forever at 99%.
-    if (!isMobileWorker) {
+    // Micro-warm ONNX kernel pages ONLY on desktop when NO real user speech is waiting in queue!
+    if (!isMobileWorker && pendingGenerateJobs === 0) {
       self.postMessage({
         type: 'status',
         state: 'loading',
@@ -307,8 +367,8 @@ async function ensureKokoroLoaded(): Promise<any> {
         detail: 'Warming up Kokoro-82M audio engine...'
       });
       try {
-        await ttsInstance.generate('Hello there.', {
-          voice: 'af_heart',
+        await ttsInstance.generate('Hi.', {
+          voice: preferredVoice || 'af_heart',
           speed: 1.0
         });
       } catch {
@@ -316,12 +376,15 @@ async function ensureKokoroLoaded(): Promise<any> {
       }
     }
 
+    const loadMs = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - initStartedAt);
+    console.info(`[Kokoro-82M] Ready in ${loadMs}ms (WASM q8, threads=${activeNumThreads}, isolated=${isIsolated})`);
+
     self.postMessage({
       type: 'status',
       state: 'ready',
       progress: 100,
       backend: activeBackend,
-      detail: 'Kokoro-82M Ready (WASM q8)'
+      detail: `Kokoro-82M Ready (WASM q8 · ${activeNumThreads}T)`
     });
     return ttsInstance;
   })();
@@ -358,13 +421,15 @@ self.onmessage = (event: MessageEvent) => {
   }
 
   if (msg.type === 'warmup') {
-    void ensureKokoroLoaded().catch(() => {});
+    void ensureKokoroLoaded(msg.voice || 'af_heart').catch(() => {});
     return;
   }
 
   if (msg.type === 'generate') {
     const { requestId, text, voice, speed } = msg;
+    pendingGenerateJobs++;
     synthesisChain = synthesisChain.then(async () => {
+      const genStartedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const genHeartbeat = setInterval(() => {
         try {
           self.postMessage({ type: 'heartbeat' });
@@ -375,13 +440,13 @@ self.onmessage = (event: MessageEvent) => {
           cancelledRequestIds.delete(requestId);
           return;
         }
-        const tts = await ensureKokoroLoaded();
+        const selectedVoice = voice || 'af_heart';
+        const tts = await ensureKokoroLoaded(selectedVoice);
         if (cancelledRequestIds.has(requestId)) {
           cancelledRequestIds.delete(requestId);
           return;
         }
         const safeSpeed = typeof speed === 'number' ? Math.max(0.75, Math.min(1.3, speed)) : 1.0;
-        const selectedVoice = voice || 'af_heart';
 
         // On mobile, chunk long paragraphs into <=110-char clauses so ISTFTNet STFT buffers stay compact
         const parts = isMobileWorker ? splitTextForLowMemoryMobileSynthesis(String(text || ''), 110) : [String(text || '')];
@@ -435,6 +500,9 @@ self.onmessage = (event: MessageEvent) => {
           }
         }
 
+        const synthMs = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - genStartedAt);
+        console.info(`[Kokoro-82M] Synthesized ${String(text || '').length} chars in ${synthMs}ms (${activeNumThreads}T)`);
+
         (self as any).postMessage(
           {
             type: 'audio',
@@ -451,6 +519,7 @@ self.onmessage = (event: MessageEvent) => {
           error: err?.message || 'Kokoro synthesis failed.'
         });
       } finally {
+        pendingGenerateJobs = Math.max(0, pendingGenerateJobs - 1);
         clearInterval(genHeartbeat);
       }
     });

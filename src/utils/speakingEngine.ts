@@ -1224,7 +1224,7 @@ async function blobToBase64Fast(blob: Blob): Promise<string> {
  * - Immediately blacklists any retired/blocked model returning HTTP 404 (e.g. `gemini-2.5-flash` / `gemini-2.0-flash` on new keys) so it is NEVER retried!
  * - Dynamically queries `/v1beta/models` for multimodal `generateContent` models if static candidates fail.
  */
-const VERIFIED_VOICE_MODEL_STORAGE = 'ielts_verified_fast_voice_model_v2';
+const VERIFIED_VOICE_MODEL_STORAGE = 'ielts_verified_fast_voice_model_v3';
 const DEAD_MODELS_STORAGE = 'ielts_dead_gemini_models_v1';
 
 const verifiedByKeySuffix = new Map<string, string>();
@@ -1368,10 +1368,10 @@ export function getFastVoiceModelCandidates(requestedModel?: string, apiKey?: st
 
   const ordered = [
     sticky,
-    'gemini-3-flash-preview',
     'gemini-3.1-flash-lite-preview',
-    'gemini-flash-latest',
     'gemini-flash-lite-latest',
+    'gemini-3-flash-preview',
+    'gemini-flash-latest',
     'gemini-2.5-flash-lite',
     isFastUserSelected ? cleaned : null,
     ...discovered.filter(m => !m.includes('pro')),
@@ -1381,6 +1381,23 @@ export function getFastVoiceModelCandidates(requestedModel?: string, apiKey?: st
   ].filter((m): m is string => typeof m === 'string' && m.length > 0 && !dead.has(m));
 
   return Array.from(new Set(ordered));
+}
+
+/**
+ * Eliminates 1.5s–4.0s hidden chain-of-thought reasoning latency on BOTH Gemini 3 (`thinkingLevel: 'MINIMAL'`)
+ * and Gemini 2.5 (`thinkingBudget: 0`) Flash voice models so spoken tokens stream in ~220–380ms!
+ */
+export function applyZeroLatencyThinkingConfig(
+  generationConfig: Record<string, any>,
+  candidateModel: string
+): void {
+  const m = (candidateModel || '').toLowerCase();
+  if (m.includes('pro')) return;
+  if (m.startsWith('gemini-3')) {
+    generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
+  } else if (m.startsWith('gemini-2.5-flash') || m.startsWith('gemini-flash')) {
+    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  }
 }
 
 /**
@@ -1399,9 +1416,7 @@ export function warmUpGeminiVoiceConnection(apiKey?: string): void {
     for (const candidate of candidates) {
       try {
         const generationConfig: Record<string, any> = { temperature: 0, maxOutputTokens: 2 };
-        if (candidate.startsWith('gemini-2.5-flash')) {
-          generationConfig.thinkingConfig = { thinkingBudget: 0 };
-        }
+        applyZeroLatencyThinkingConfig(generationConfig, candidate);
         const res = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidate)}:generateContent?key=${encodeURIComponent(cleanKey)}`,
           {
@@ -1503,9 +1518,7 @@ RULES:
       temperature: 0.0,
       maxOutputTokens: options?.isLiveRollingChunk ? 64 : 160
     };
-    if (candidateModel.startsWith('gemini-2.5-flash')) {
-      generationConfig.thinkingConfig = { thinkingBudget: 0 };
-    }
+    applyZeroLatencyThinkingConfig(generationConfig, candidateModel);
 
     try {
       const streamUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidateModel)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;

@@ -190,7 +190,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
       const next: BuddyVoiceConfig = { ...prev, ...patch, provider: 'kokoro' };
       buddyVoiceConfigRef.current = next;
       saveBuddyVoiceConfig(next);
-      warmUpKokoroTts();
+      warmUpKokoroTts(next.kokoroVoice);
       return next;
     });
   };
@@ -400,8 +400,8 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
       window.speechSynthesis.addEventListener?.('voiceschanged', refreshOsVoices);
     }
 
-    // Pre-warm Kokoro-82M immediately on mount AND warm Gemini HTTP/2 fast Flash model!
-    warmUpKokoroTts();
+    // Pre-warm Kokoro-82M + selected voice `.bin` immediately on mount AND warm Gemini Flash-Lite!
+    warmUpKokoroTts(buddyVoiceConfigRef.current.kokoroVoice);
     const existingKey = apiKey || loadApiKey();
     if (existingKey) {
       warmUpGeminiVoiceConnection(existingKey);
@@ -835,9 +835,9 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
     }
     inFlightTurnSigRef.current = dedupSig;
 
-    // Ensure Kokoro-82M worker is awake right as AI request begins!
+    // Ensure Kokoro-82M worker + voice embedding are awake right as AI request begins!
     if (voiceOutputEnabledRef.current) {
-      warmUpKokoroTts();
+      warmUpKokoroTts(buddyVoiceConfigRef.current.kokoroVoice);
     }
 
     const speechEndAnchor = params.speechPerf?.speechEnd ?? nowPerf();
@@ -1505,9 +1505,9 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
     setIsBuddySpeaking(false);
     setStatusNotice(initialNotice || null);
 
-    // Pre-warm Kokoro-82M worker while the user speaks so response audio starts immediately!
+    // Pre-warm Kokoro-82M worker + voice embedding while the user speaks!
     if (voiceOutputEnabledRef.current) {
-      warmUpKokoroTts();
+      warmUpKokoroTts(buddyVoiceConfigRef.current.kokoroVoice);
     }
 
     const SpeechRecognition =

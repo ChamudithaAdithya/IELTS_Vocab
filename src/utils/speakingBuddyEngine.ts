@@ -23,6 +23,7 @@ import {
   validateTranscriptCoherence
 } from './buddyGrammarEngine';
 import {
+  applyZeroLatencyThinkingConfig,
   discoverFastVoiceModelsForKey,
   getFastVoiceModelCandidates,
   markDeadGeminiModel,
@@ -1000,9 +1001,7 @@ Buddy:`;
         temperature: 0.55,
         maxOutputTokens: shouldGeminiSpeakCorrection ? 135 : 95
       };
-      if (candidateModel.startsWith('gemini-2.5-flash')) {
-        generationConfig.thinkingConfig = { thinkingBudget: 0 };
-      }
+      applyZeroLatencyThinkingConfig(generationConfig, candidateModel);
 
       const streamUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidateModel)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;
       const response = await fetch(streamUrl, {
