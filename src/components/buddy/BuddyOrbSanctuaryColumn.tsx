@@ -19,7 +19,6 @@ import type {
 } from '../../types/speakingBuddy';
 import type { OrbStateDescriptor } from '../../utils/buddyQaSuite';
 import {
-  FREE_NEURAL_VOICES,
   KOKORO_NATURAL_VOICES,
   type BuddyVoiceConfig
 } from '../../utils/speech';
@@ -90,18 +89,9 @@ export const BuddyOrbSanctuaryColumn: React.FC<BuddyOrbSanctuaryColumnProps> = (
   onPauseSession,
   onFocusKeyboardInput
 }) => {
-  const voiceBadgeText =
-    buddyVoiceConfig.provider === 'kokoro'
-      ? `Kokoro AI · ${
-          KOKORO_NATURAL_VOICES.find(v => v.id === buddyVoiceConfig.kokoroVoice)?.label ||
-          'Heart (US)'
-        }`
-      : buddyVoiceConfig.provider === 'standard'
-      ? 'OS Standard Voice'
-      : `Neural HD · ${
-          FREE_NEURAL_VOICES.find(v => v.id === buddyVoiceConfig.freeNeuralVoice)?.label ||
-          'Ava (US)'
-        }`;
+  const voiceBadgeText = `Kokoro AI · ${
+    KOKORO_NATURAL_VOICES.find(v => v.id === buddyVoiceConfig.kokoroVoice)?.label || 'Heart (US)'
+  }`;
 
   return (
     <section className="lg:col-span-4 xl:col-span-3 bg-gradient-to-b from-white/82 via-[#f4f7ff]/82 to-[#f4efff]/82 backdrop-blur-xl rounded-3xl border border-white/85 ring-1 ring-indigo-200/45 shadow-[0_10px_32px_rgba(59,130,246,0.08)] p-4 flex flex-col justify-between gap-2.5 lg:h-full lg:min-h-0 lg:overflow-hidden">

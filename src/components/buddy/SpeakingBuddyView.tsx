@@ -69,22 +69,17 @@ import {
 } from '../../utils/audioConditioner';
 import {
   createRealtimeTtsQueue,
-  FREE_NEURAL_VOICES,
   getEnglishVoices,
   getKokoroStatus,
   isMobileBrowser,
-  isStaticHostWithoutTtsProxy,
   KOKORO_NATURAL_VOICES,
   loadBuddyVoiceConfig,
-  playFreeNeuralSpeech,
   playKokoroSpeech,
-  playSpeech,
   saveBuddyVoiceConfig,
   stopSpeech,
   subscribeKokoroStatus,
   unlockAudioOutput,
   warmUpKokoroTts,
-  warmUpNeuralTts,
   type AppVoiceOption,
   type BuddyVoiceConfig,
   type KokoroEngineStatus,
@@ -192,14 +187,10 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
   const updateBuddyVoiceConfig = (patch: Partial<BuddyVoiceConfig>) => {
     setVoiceTestFeedback(null);
     setBuddyVoiceConfig(prev => {
-      const next = { ...prev, ...patch };
+      const next: BuddyVoiceConfig = { ...prev, ...patch, provider: 'kokoro' };
       buddyVoiceConfigRef.current = next;
       saveBuddyVoiceConfig(next);
-      if (next.provider === 'kokoro') {
-        warmUpKokoroTts();
-      } else if (next.provider === 'neural-free') {
-        warmUpNeuralTts(next.freeNeuralVoice);
-      }
+      warmUpKokoroTts();
       return next;
     });
   };
@@ -409,28 +400,17 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
       window.speechSynthesis.addEventListener?.('voiceschanged', refreshOsVoices);
     }
 
-    // Pre-warm active TTS engine AND Gemini HTTP/2 fast Flash model on mount!
-    if (buddyVoiceConfigRef.current.provider === 'kokoro') {
-      warmUpKokoroTts();
-    } else if (buddyVoiceConfigRef.current.provider === 'neural-free') {
-      warmUpNeuralTts(buddyVoiceConfigRef.current.freeNeuralVoice);
-    }
+    // Pre-warm Kokoro-82M immediately on mount AND warm Gemini HTTP/2 fast Flash model!
+    warmUpKokoroTts();
     const existingKey = apiKey || loadApiKey();
     if (existingKey) {
       warmUpGeminiVoiceConnection(existingKey);
     }
-    // Keep Edge Neural WSS sockets warm every 11s while Lingo Buddy view is open
-    const keepWarmInterval = setInterval(() => {
-      if (buddyVoiceConfigRef.current.provider === 'neural-free') {
-        warmUpNeuralTts(buddyVoiceConfigRef.current.freeNeuralVoice);
-      }
-    }, 11000);
     return () => {
       unsubKokoro();
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.removeEventListener?.('voiceschanged', refreshOsVoices);
       }
-      clearInterval(keepWarmInterval);
       stopAllAudioAndCapture(true);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -581,128 +561,49 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
     q.markStreamDone();
   };
 
-  /** Strict per-voice diagnostic preview in Settings so user can hear & verify which exact voice works! */
+  /** Strict Kokoro-82M voice preview in Settings (zero fallbacks) */
   const handleTestSelectedVoice = () => {
     unlockAudioOutput();
     stopSpeech();
     const vCfg = buddyVoiceConfigRef.current;
     const sample = "Hi there! I'm Lingo Buddy. How has your day been going so far?";
-
-    if (vCfg.provider === 'kokoro') {
-      const vMeta = KOKORO_NATURAL_VOICES.find(v => v.id === vCfg.kokoroVoice);
-      const label = vMeta?.label || vCfg.kokoroVoice;
-      setVoiceTestFeedback({
-        tone: 'loading',
-        message:
-          kokoroStatus.state === 'ready'
-            ? `Synthesizing Kokoro · ${label}...`
-            : `Loading Kokoro-82M & synthesizing ${label} (first load downloads ~86 MB)...`
-      });
-      void playKokoroSpeech(sample, {
-        voice: vCfg.kokoroVoice,
-        rate: vCfg.rate,
-        strictNoFallback: true,
-        onAudioLevel: (lvl) => {
-          audioLevelRef.current = lvl;
-        },
-        onStart: () => {
-          setIsBuddySpeaking(true);
-          setOrbState('speaking');
-          setVoiceTestFeedback({
-            tone: 'ok',
-            message: `✓ Working! Playing Kokoro AI · ${label}`
-          });
-        },
-        onEnd: () => {
-          audioLevelRef.current = 0;
-          setIsBuddySpeaking(false);
-          setOrbState('idle');
-        },
-        onError: (err) => {
-          audioLevelRef.current = 0;
-          setIsBuddySpeaking(false);
-          setOrbState('idle');
-          setVoiceTestFeedback({
-            tone: 'error',
-            message: `Kokoro voice could not play (${err?.message || 'network/browser error'}) — try Edge Neural HD or OS Voice!`
-          });
-        }
-      });
-      return;
-    }
-
-    if (vCfg.provider === 'neural-free') {
-      const vMeta = FREE_NEURAL_VOICES.find(v => v.id === vCfg.freeNeuralVoice);
-      const label = vMeta?.label || vCfg.freeNeuralVoice;
-      const staticHost = isStaticHostWithoutTtsProxy();
-      setVoiceTestFeedback({
-        tone: 'loading',
-        message: staticHost
-          ? 'Testing Natural Device Voice (GitHub Pages mode)...'
-          : `Connecting to Edge Neural HD · ${label}...`
-      });
-      void playFreeNeuralSpeech(sample, {
-        voice: vCfg.freeNeuralVoice,
-        rate: vCfg.rate,
-        strictNoFallback: !staticHost,
-        onAudioLevel: (lvl) => {
-          audioLevelRef.current = lvl;
-        },
-        onStart: () => {
-          setIsBuddySpeaking(true);
-          setOrbState('speaking');
-          setVoiceTestFeedback({
-            tone: 'ok',
-            message: staticHost
-              ? '✓ Working! Playing Natural Device Voice'
-              : `✓ Working! Playing Edge Neural HD · ${label}`
-          });
-        },
-        onEnd: () => {
-          audioLevelRef.current = 0;
-          setIsBuddySpeaking(false);
-          setOrbState('idle');
-        },
-        onError: () => {
-          audioLevelRef.current = 0;
-          setIsBuddySpeaking(false);
-          setOrbState('idle');
-          setVoiceTestFeedback({
-            tone: 'error',
-            message: staticHost
-              ? 'Device speech synthesis did not respond — check your phone mute switch and media volume.'
-              : `Edge Neural HD could not connect (make sure Vite dev server is running, or switch to Kokoro AI / OS Voice).`
-          });
-        }
-      });
-      return;
-    }
+    const vMeta = KOKORO_NATURAL_VOICES.find(v => v.id === vCfg.kokoroVoice);
+    const label = vMeta?.label || vCfg.kokoroVoice;
 
     setVoiceTestFeedback({
       tone: 'loading',
-      message: 'Testing Browser / OS Voice...'
+      message:
+        kokoroStatus.state === 'ready'
+          ? `Synthesizing Kokoro · ${label}...`
+          : `Loading Kokoro-82M & synthesizing ${label} (~86 MB cached once)...`
     });
-    playSpeech(sample, {
-      voiceURI: vCfg.osVoiceURI || undefined,
+    void playKokoroSpeech(sample, {
+      voice: vCfg.kokoroVoice,
       rate: vCfg.rate,
+      strictNoFallback: true,
+      onAudioLevel: (lvl) => {
+        audioLevelRef.current = lvl;
+      },
       onStart: () => {
         setIsBuddySpeaking(true);
         setOrbState('speaking');
         setVoiceTestFeedback({
           tone: 'ok',
-          message: '✓ Working! Playing Browser / OS Voice'
+          message: `✓ Playing Kokoro AI · ${label}`
         });
       },
       onEnd: () => {
+        audioLevelRef.current = 0;
         setIsBuddySpeaking(false);
         setOrbState('idle');
       },
-      onError: () => {
+      onError: (err) => {
+        audioLevelRef.current = 0;
         setIsBuddySpeaking(false);
         setOrbState('idle');
         setVoiceTestFeedback({
           tone: 'error',
-          message: 'No browser speech synthesis voice responded on this device.'
+          message: `Kokoro-82M error: ${err?.message || 'failed to synthesize audio on this browser.'}`
         });
       }
     });
@@ -934,9 +835,9 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
     }
     inFlightTurnSigRef.current = dedupSig;
 
-    // Re-warm Neural TTS right as AI request begins so socket is 100% OPEN (< 13s old) when token 1 arrives!
-    if (voiceOutputEnabledRef.current && buddyVoiceConfigRef.current.provider !== 'standard') {
-      warmUpNeuralTts(buddyVoiceConfigRef.current.freeNeuralVoice);
+    // Ensure Kokoro-82M worker is awake right as AI request begins!
+    if (voiceOutputEnabledRef.current) {
+      warmUpKokoroTts();
     }
 
     const speechEndAnchor = params.speechPerf?.speechEnd ?? nowPerf();
@@ -1604,9 +1505,9 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
     setIsBuddySpeaking(false);
     setStatusNotice(initialNotice || null);
 
-    // Pre-warm Neural TTS WebSocket pool while the user speaks so response audio starts immediately!
-    if (voiceOutputEnabledRef.current && buddyVoiceConfigRef.current.provider !== 'standard') {
-      warmUpNeuralTts(buddyVoiceConfigRef.current.freeNeuralVoice);
+    // Pre-warm Kokoro-82M worker while the user speaks so response audio starts immediately!
+    if (voiceOutputEnabledRef.current) {
+      warmUpKokoroTts();
     }
 
     const SpeechRecognition =

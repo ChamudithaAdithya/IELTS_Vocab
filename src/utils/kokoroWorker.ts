@@ -280,7 +280,11 @@ async function ensureKokoroLoaded(): Promise<any> {
               intraOpNumThreads: 1,
               interOpNumThreads: 1
             }
-          : undefined
+          : {
+              enableCpuMemArena: true,
+              enableMemPattern: true,
+              graphOptimizationLevel: 'all'
+            }
       });
       ttsInstance = new KokoroTTS(model, tokenizer);
     } else {

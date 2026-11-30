@@ -46,7 +46,7 @@ import {
   PRONUNCIATION_DRILL_BANK,
   SINHALA_TRANSFER_GUIDE
 } from '../../utils/buddySpeechCoach';
-import { playSpeech, stopSpeech } from '../../utils/speech';
+import { loadBuddyVoiceConfig, playKokoroSpeech, stopSpeech } from '../../utils/speech';
 
 export interface BuddyLearningPanelProps {
   analytics: BuddyLearningAnalytics;
@@ -139,7 +139,7 @@ export const BuddyLearningPanel: React.FC<BuddyLearningPanelProps> = ({
   const savedSet = new Set(savedVocab.map(v => v.phrase.toLowerCase()));
   const isDropSaved = savedSet.has(currentDrop.naturalPhrase.toLowerCase());
 
-  const speakText = (id: string, text: string, rate: number = 0.92) => {
+  const speakText = (id: string, text: string, rate: number = 0.94) => {
     if (speakingId === id) {
       stopSpeech();
       setSpeakingId(null);
@@ -147,8 +147,11 @@ export const BuddyLearningPanel: React.FC<BuddyLearningPanelProps> = ({
     }
     stopSpeech();
     setSpeakingId(id);
-    playSpeech(text, {
+    const vCfg = loadBuddyVoiceConfig();
+    void playKokoroSpeech(text, {
+      voice: vCfg.kokoroVoice,
       rate,
+      strictNoFallback: true,
       onStart: () => setSpeakingId(id),
       onEnd: () => setSpeakingId(null),
       onError: () => setSpeakingId(null)

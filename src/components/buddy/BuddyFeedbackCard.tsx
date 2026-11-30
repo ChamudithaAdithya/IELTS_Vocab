@@ -27,7 +27,7 @@ import type {
   SavedBuddyVocabItem,
   TryAgainAttemptResult
 } from '../../types/speakingBuddy';
-import { playSpeech, stopSpeech } from '../../utils/speech';
+import { loadBuddyVoiceConfig, playKokoroSpeech, stopSpeech } from '../../utils/speech';
 import { evaluateTryAgainAttempt } from '../../utils/buddyLearningStore';
 
 export interface BuddyFeedbackCardProps {
@@ -149,8 +149,11 @@ export const BuddyFeedbackCard: React.FC<BuddyFeedbackCardProps> = ({
     }
     stopSpeech();
     setSpeakingId(id);
-    playSpeech(text, {
-      rate: 0.92,
+    const vCfg = loadBuddyVoiceConfig();
+    void playKokoroSpeech(text, {
+      voice: vCfg.kokoroVoice,
+      rate: 0.94,
+      strictNoFallback: true,
       onStart: () => setSpeakingId(id),
       onEnd: () => setSpeakingId(null),
       onError: () => setSpeakingId(null)

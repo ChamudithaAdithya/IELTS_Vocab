@@ -1165,7 +1165,7 @@ const BUDDY_VOICE_CONFIG_KEY = 'lingo_buddy_voice_config_v1';
 const FAST_VOICE_MIGRATED_KEY = 'lingo_buddy_fast_voice_v2';
 
 export const DEFAULT_BUDDY_VOICE_CONFIG: BuddyVoiceConfig = {
-  provider: 'neural-free',
+  provider: 'kokoro',
   kokoroVoice: 'af_heart',
   freeNeuralVoice: 'en-US-AriaNeural',
   osVoiceURI: '',
@@ -1178,29 +1178,15 @@ export function loadBuddyVoiceConfig(): BuddyVoiceConfig {
     const raw = localStorage.getItem(BUDDY_VOICE_CONFIG_KEY);
     if (!raw) return DEFAULT_BUDDY_VOICE_CONFIG;
     const parsed = JSON.parse(raw);
-    const resolvedProvider: 'kokoro' | 'neural-free' | 'standard' =
-      parsed.provider === 'kokoro'
-        ? 'kokoro'
-        : parsed.provider === 'standard'
-        ? 'standard'
-        : 'neural-free';
-    let resolvedNeural: FreeNeuralVoiceName = FREE_NEURAL_VOICES.some(v => v.id === parsed.freeNeuralVoice)
-      ? parsed.freeNeuralVoice
-      : DEFAULT_BUDDY_VOICE_CONFIG.freeNeuralVoice;
-    // One-time upgrade from legacy slow default (`AvaMultilingualNeural`, ~3–5s TTFA) to `AriaNeural` (~500ms TTFA)
-    if (
-      resolvedNeural === 'en-US-AvaMultilingualNeural' &&
-      localStorage.getItem(FAST_VOICE_MIGRATED_KEY) !== '1'
-    ) {
-      resolvedNeural = 'en-US-AriaNeural';
-      localStorage.setItem(FAST_VOICE_MIGRATED_KEY, '1');
-    }
     return {
-      provider: resolvedProvider,
+      // Lingo Buddy exclusively uses Kokoro-82M with zero non-Kokoro fallbacks
+      provider: 'kokoro',
       kokoroVoice: KOKORO_NATURAL_VOICES.some(v => v.id === parsed.kokoroVoice)
         ? parsed.kokoroVoice
         : DEFAULT_BUDDY_VOICE_CONFIG.kokoroVoice,
-      freeNeuralVoice: resolvedNeural,
+      freeNeuralVoice: FREE_NEURAL_VOICES.some(v => v.id === parsed.freeNeuralVoice)
+        ? parsed.freeNeuralVoice
+        : DEFAULT_BUDDY_VOICE_CONFIG.freeNeuralVoice,
       osVoiceURI: typeof parsed.osVoiceURI === 'string' ? parsed.osVoiceURI : '',
       rate:
         typeof parsed.rate === 'number' && parsed.rate >= 0.75 && parsed.rate <= 1.3
@@ -1486,7 +1472,7 @@ export async function playFreeNeuralSpeech(
 
 /**
  * Play Kokoro-82M Natural Local Neural Voices (Heart, Bella, Nicole, Sarah, Michael, Emma UK, George UK, etc.)
- * via WebGPU / WASM background worker with live Crystal Orb waveform sync!
+ * via dedicated background WASM worker with live Crystal Orb waveform sync — ZERO non-Kokoro fallbacks!
  */
 export async function playKokoroSpeech(
   text: string,
@@ -1517,38 +1503,12 @@ export async function playKokoroSpeech(
   const controller = new AbortController();
   currentTtsAbortController = controller;
 
-  const handleFallback = (reason?: string) => {
-    if (options.strictNoFallback) {
-      options.onError?.(new Error(reason || 'Kokoro-82M voice failed to synthesize.'));
-      return;
-    }
-    void playFreeNeuralSpeech(cleanText, {
-      voice: options.fallbackEdgeVoice || 'en-US-AriaNeural',
-      rate: effectiveRate,
-      onStart: options.onStart,
-      onEnd: options.onEnd,
-      onError: options.onError,
-      onAudioLevel: options.onAudioLevel
-    });
-  };
-
-  // In normal conversation (non-strict), if Kokoro weights haven't finished downloading yet,
-  // warm Kokoro in the background and immediately speak via Edge Neural HD so Buddy is NEVER mute!
-  if (!options.strictNoFallback && getKokoroStatus().state !== 'ready') {
-    warmUpKokoroTts();
-    handleFallback('Kokoro-82M is still warming up in the background.');
-    return;
-  }
-
-  const kokoroSynthTimeoutMs = isMobileBrowser() ? 9000 : 5500;
-  const wavBlob = options.strictNoFallback
-    ? await synthesizeKokoroWavBlob(cleanText, voice, effectiveRate, controller.signal)
-    : await synthesizeKokoroWithTimeout(cleanText, voice, effectiveRate, controller.signal, kokoroSynthTimeoutMs);
+  const wavBlob = await synthesizeKokoroWavBlob(cleanText, voice, effectiveRate, controller.signal);
   if (currentTtsAbortController === controller) currentTtsAbortController = null;
   if (sessionId !== currentSpeechSessionId || isCloudAudioCancelled) return;
 
   if (!wavBlob) {
-    handleFallback('Kokoro-82M model could not be loaded on this browser/network.');
+    options.onError?.(new Error('Kokoro-82M voice failed to synthesize on this device.'));
     return;
   }
 
@@ -1587,8 +1547,9 @@ export async function playKokoroSpeech(
       try { URL.revokeObjectURL(blobUrl); } catch {}
       currentBlobUrl = null;
     }
+    if (currentAudioElement === audio) currentAudioElement = null;
     if (sessionId === currentSpeechSessionId && !isCloudAudioCancelled) {
-      handleFallback('Audio playback error.');
+      options.onError?.(new Error('Kokoro audio playback failed.'));
     }
   };
 
@@ -1597,7 +1558,7 @@ export async function playKokoroSpeech(
   } catch (err: any) {
     if (sessionId !== currentSpeechSessionId || isCloudAudioCancelled) return;
     if (err && (err.name === 'AbortError' || err.message?.includes('interrupted'))) return;
-    handleFallback(err?.message);
+    options.onError?.(err);
   }
 }
 
@@ -2043,8 +2004,56 @@ export function createRealtimeTtsQueue(options: {
       }, { once: true });
     });
 
-  const staticHost = isStaticHostWithoutTtsProxy();
-  let turnFellBackToBrowser = false;
+  /**
+   * Splits long sentences into natural bite-sized phrases for Kokoro-82M pipelining:
+   *  - Head phrase targets ~24–52 chars so ISTFTNet finishes Segment 0 in ~300–550ms!
+   *  - Subsequent phrases stay <=95 chars and synthesize in the background while Phrase 0 plays!
+   */
+  const splitForKokoroRealtimePipeline = (sentence: string, isFirstInQueue: boolean): string[] => {
+    const trimmed = sentence.trim();
+    const maxTarget = isFirstInQueue ? 54 : 95;
+    if (trimmed.length <= maxTarget) return [trimmed];
+
+    const clauses = trimmed.match(/[^,;:\u2014]+[,;:\u2014]?/g) || [trimmed];
+    const result: string[] = [];
+    let current = '';
+
+    for (const rawClause of clauses) {
+      const clause = rawClause.trim();
+      if (!clause) continue;
+      const limit = result.length === 0 && isFirstInQueue ? 54 : 95;
+      const candidate = current ? `${current} ${clause}` : clause;
+      if (candidate.length <= limit) {
+        current = candidate;
+      } else {
+        if (current) {
+          result.push(current);
+          current = '';
+        }
+        if (clause.length <= (result.length === 0 && isFirstInQueue ? 58 : 95)) {
+          current = clause;
+        } else {
+          // Split long punctuation-free clause at natural conjunction/preposition near target
+          const words = clause.split(/\s+/);
+          let buf = '';
+          for (const w of words) {
+            const nextLimit = result.length === 0 && isFirstInQueue ? 52 : 95;
+            const nextBuf = buf ? `${buf} ${w}` : w;
+            const isConnector = /^(?:and|but|because|so|while|when|with|about|for|that|which|where|or)$/i.test(w);
+            if (buf.length >= 24 && (nextBuf.length > nextLimit || (isConnector && buf.length >= 30))) {
+              result.push(buf);
+              buf = w;
+            } else {
+              buf = nextBuf;
+            }
+          }
+          if (buf) current = buf;
+        }
+      }
+    }
+    if (current) result.push(current);
+    return result.length > 0 ? result : [trimmed];
+  };
 
   const pump = async () => {
     if (isPlayingLoop) return;
@@ -2055,63 +2064,15 @@ export function createRealtimeTtsQueue(options: {
         const current = items[playIdx++];
         if (idxNow > 0 && isAlive()) {
           const prevEndedComma = /[,;—:]$/.test(items[idxNow - 1]?.text || '');
-          await waitPauseMs(prevEndedComma ? 15 : 35);
+          await waitPauseMs(prevEndedComma ? 12 : 28);
           if (!isAlive()) return;
         }
 
-        if (
-          options.voiceConfig.provider === 'standard' ||
-          turnFellBackToBrowser ||
-          (staticHost && options.voiceConfig.provider === 'neural-free')
-        ) {
-          await playBrowserOnce(current.text);
-          continue;
-        }
-
-        if (current.directStreamOnly) {
-          const streamedOk = await playDirectNeuralStreamOnce(current.text);
-          if (!streamedOk && isAlive()) {
-            turnFellBackToBrowser = true;
-            await playBrowserOnce(current.text);
-          }
-          continue;
-        }
-
+        // Pure Kokoro-82M pipeline — NO Edge Neural or Browser SpeechSynthesis fallbacks!
         const blob = await current.promise;
         if (!isAlive()) return;
         if (blob) {
-          const ok = await playBlobOnce(blob);
-          if (!ok && isAlive()) {
-            turnFellBackToBrowser = true;
-            await playBrowserOnce(current.text);
-          }
-        } else if (isAlive()) {
-          if (staticHost) {
-            turnFellBackToBrowser = true;
-            await playBrowserOnce(current.text);
-            continue;
-          }
-          const fallbackBlob =
-            options.voiceConfig.provider === 'kokoro'
-              ? await fetchFreeNeuralAudioBlob(
-                  current.text,
-                  options.voiceConfig.freeNeuralVoice,
-                  options.voiceConfig.rate,
-                  controller.signal,
-                  idxNow === 0 ? (d) => markFirstAudio(d) : undefined,
-                  1600
-                )
-              : null;
-          if (fallbackBlob && isAlive()) {
-            const ok = await playBlobOnce(fallbackBlob);
-            if (!ok && isAlive()) {
-              turnFellBackToBrowser = true;
-              await playBrowserOnce(current.text);
-            }
-          } else if (isAlive()) {
-            turnFellBackToBrowser = true;
-            await playBrowserOnce(current.text);
-          }
+          await playBlobOnce(blob);
         }
       }
     } finally {
@@ -2125,80 +2086,24 @@ export function createRealtimeTtsQueue(options: {
       const clean = sentence.replace(/[*_#`~[\]]/g, '').trim();
       if (!clean || !isAlive()) return;
       markReqStart();
-      const idx = items.length;
-      const isImmediateHead = idx === playIdx && !isPlayingLoop;
 
-      if (
-        options.voiceConfig.provider === 'standard' ||
-        turnFellBackToBrowser ||
-        (staticHost && options.voiceConfig.provider === 'neural-free')
-      ) {
+      const parts = splitForKokoroRealtimePipeline(clean, items.length === 0);
+      for (const part of parts) {
+        if (!part || !isAlive()) continue;
+        const idx = items.length;
         items.push({
-          text: clean,
+          text: part,
           index: idx,
           directStreamOnly: false,
-          promise: Promise.resolve(null)
-        });
-        void pump();
-        return;
-      }
-
-      if (options.voiceConfig.provider === 'kokoro') {
-        if (getKokoroStatus().state !== 'ready') {
-          warmUpKokoroTts();
-          items.push({
-            text: clean,
-            index: idx,
-            directStreamOnly: false,
-            promise: staticHost
-              ? Promise.resolve(null)
-              : fetchFreeNeuralAudioBlob(
-                  clean,
-                  options.voiceConfig.freeNeuralVoice,
-                  options.voiceConfig.rate,
-                  controller.signal,
-                  idx === 0 ? (d) => markFirstAudio(d) : undefined,
-                  isImmediateHead ? 1750 : 3000
-                )
-          });
-          void pump();
-          return;
-        }
-
-        const mobileKokoro = isMobileBrowser();
-        items.push({
-          text: clean,
-          index: idx,
-          directStreamOnly: false,
-          promise: synthesizeKokoroWithTimeout(
-            clean,
+          promise: synthesizeKokoroWavBlob(
+            part,
             options.voiceConfig.kokoroVoice,
             options.voiceConfig.rate,
             controller.signal,
-            mobileKokoro ? 5500 : isImmediateHead ? 1900 : 3500,
             idx === 0 ? (d) => markFirstAudio(d) : undefined
           )
         });
-        void pump();
-        return;
       }
-
-      // Edge Neural HD ('neural-free'):
-      // Fetch complete known-length MP3 Blob (~3–5 KB for short opening phrase, ~450ms with AriaNeural!)
-      // so `<audio>` plays in <5ms with ZERO HTTP-chunked demuxer pre-buffer stall!
-      items.push({
-        text: clean,
-        index: idx,
-        directStreamOnly: false,
-        promise: fetchFreeNeuralAudioBlob(
-          clean,
-          options.voiceConfig.freeNeuralVoice,
-          options.voiceConfig.rate,
-          controller.signal,
-          idx === 0 ? (d) => markFirstAudio(d) : undefined,
-          isImmediateHead ? 1750 : 3000
-        )
-      });
       void pump();
     },
     markStreamDone() {
