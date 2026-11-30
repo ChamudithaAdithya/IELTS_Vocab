@@ -224,7 +224,7 @@ export function extractSessionContext(
   const lastBuddyMessage = buddyMsgs.length > 0 ? buddyMsgs[buddyMsgs.length - 1].text : null;
   const lastBuddyQuestion = lastBuddyMessage
     ? (lastBuddyMessage
-        .split(/(?<=[.!?])\s+/)
+        .replace(/([.!?])\s+/g, '$1\u0000').split('\u0000')
         .map(s => s.trim())
         .reverse()
         .find(s => s.endsWith('?')) || null)
@@ -574,7 +574,7 @@ export function reExplainLastBuddyQuestion(
   }
 
   const sentences = lastBuddyMessage
-    .split(/(?<=[.!?])\s+/)
+    .replace(/([.!?])\s+/g, '$1\u0000').split('\u0000')
     .map(s => s.trim())
     .filter(Boolean);
   const questionSentence =

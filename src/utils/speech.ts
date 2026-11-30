@@ -328,6 +328,45 @@ function isIOSWebKit(): boolean {
   );
 }
 
+/**
+ * Start-guard before falling to the next voice tier. Android OEM TTS engines and iOS cold
+ * starts routinely need 1.6–2.4s for the first utterance, so desktop thresholds caused
+ * premature tier-hopping (choppy / double speech) on phones.
+ */
+function browserSpeechStartGuardMs(tier: 0 | 1 | 2): number {
+  if (isMobileBrowser()) return tier === 0 ? 2600 : tier === 1 ? 2000 : 3500;
+  return tier === 0 ? 1500 : tier === 1 ? 1300 : 2200;
+}
+
+/**
+ * iOS Safari / Android Chrome populate `getVoices()` asynchronously (often 300–1000ms after load).
+ * Speaking before that leaves `utterance.voice` unset and WebKit may pick a non-English voice.
+ */
+function waitForBrowserVoices(timeoutMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window) || getBrowserVoices().length > 0) {
+      resolve();
+      return;
+    }
+    let done = false;
+    let poll: ReturnType<typeof setInterval> | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      if (poll) clearInterval(poll);
+      if (timer) clearTimeout(timer);
+      try { window.speechSynthesis.removeEventListener?.('voiceschanged', finish); } catch {}
+      resolve();
+    };
+    poll = setInterval(() => {
+      if (getBrowserVoices().length > 0) finish();
+    }, 100);
+    timer = setTimeout(finish, timeoutMs);
+    try { window.speechSynthesis.addEventListener?.('voiceschanged', finish); } catch {}
+  });
+}
+
 function normalizeLangTag(lang?: string, fallback: string = 'en-GB'): string {
   const cleaned = (lang || '').trim().replace(/_/g, '-');
   return cleaned || fallback;
@@ -909,7 +948,7 @@ function playBrowserSpeech(
           options.onError?.(new Error('Browser speech failed to start'));
         }
       }
-    }, fallbackTier === 0 ? 1500 : fallbackTier === 1 ? 1300 : 2200);
+    }, browserSpeechStartGuardMs(fallbackTier));
 
     utterance.onstart = () => {
       speechSynthesisUnlocked = true;
@@ -957,6 +996,15 @@ function playBrowserSpeech(
       options.onError?.(err);
     }
   };
+
+  if (fallbackTier === 0 && getBrowserVoices().length === 0) {
+    void waitForBrowserVoices(1200).then(() => {
+      if (sessionId === currentSpeechSessionId && !isCloudAudioCancelled) {
+        speakNextChunk();
+      }
+    });
+    return;
+  }
 
   const elapsedSinceCancel = Date.now() - lastSpeechCancelAt;
   const requiredSettleMs = isIOSWebKit() ? 20 : 70;
@@ -1855,7 +1903,7 @@ export function createRealtimeTtsQueue(options: {
               finish();
             }
           }
-        }, fallbackTier === 0 ? 1500 : fallbackTier === 1 ? 1300 : 2200);
+        }, browserSpeechStartGuardMs(fallbackTier));
         const watchdog = setTimeout(() => {
           clearTimeout(startGuard);
           finish();
@@ -1898,6 +1946,10 @@ export function createRealtimeTtsQueue(options: {
         }
       };
 
+      if (fallbackTier === 0 && getBrowserVoices().length === 0) {
+        void waitForBrowserVoices(1200).then(runSpeak);
+        return;
+      }
       const elapsed = Date.now() - lastSpeechCancelAt;
       const requiredSettleMs = isIOSWebKit() ? 20 : 70;
       if (lastSpeechCancelAt > 0 && elapsed < requiredSettleMs) {

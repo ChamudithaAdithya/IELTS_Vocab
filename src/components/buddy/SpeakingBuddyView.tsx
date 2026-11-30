@@ -102,6 +102,38 @@ import { getOrbStateDescriptor } from '../../utils/buddyQaSuite';
 import { MicDiagnosticModal } from '../tutor/MicDiagnosticModal';
 import { ApiSettingsModal } from '../tutor/ApiSettingsModal';
 
+/**
+ * Merges two speech-recognition segments while removing duplicated words.
+ * Android Chrome (continuous mode) emits CUMULATIVE final results ("hello" → "hello how are you"),
+ * and recognition restarts can re-emit the tail of the previous burst — naive concatenation
+ * produced "hello hello how are you". Desktop finals are disjoint, so they pass through unchanged.
+ */
+function mergeTranscriptSegments(prev: string, next: string, minOverlapWords: number = 3): string {
+  const a = prev.replace(/\s+/g, ' ').trim();
+  const b = next.replace(/\s+/g, ' ').trim();
+  if (!a) return b;
+  if (!b) return a;
+  const norm = (s: string) =>
+    s.toLowerCase().replace(/[^a-z0-9'\s]/g, '').replace(/\s+/g, ' ').trim();
+  const na = norm(a);
+  const nb = norm(b);
+  if (!nb) return a;
+  if (nb === na || nb.startsWith(`${na} `)) return b;
+  const aw = na.split(' ');
+  const bw = nb.split(' ');
+  if (bw.length >= minOverlapWords && na.endsWith(` ${nb}`)) return a;
+  const bOrig = b.split(' ');
+  const maxK = Math.min(aw.length, bw.length);
+  if (bOrig.length === bw.length) {
+    for (let k = maxK; k >= minOverlapWords; k--) {
+      if (aw.slice(-k).join(' ') === bw.slice(0, k).join(' ')) {
+        return `${a} ${bOrig.slice(k).join(' ')}`.trim();
+      }
+    }
+  }
+  return `${a} ${b}`;
+}
+
 export interface SpeakingBuddyViewProps {
   showSinhala: boolean;
   onBack?: () => void;
@@ -287,6 +319,9 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
   const [_lifecyclePhase, setLifecyclePhase] = useState<BuddyLifecyclePhase>('PHASE_01_IDLE');
   const [isListening, setIsListening] = useState<boolean>(false);
   const [isBuddySpeaking, setIsBuddySpeaking] = useState<boolean>(false);
+  // Ref mirror: async grammar/orb callbacks must read the LIVE speaking state, not a stale render closure
+  const isBuddySpeakingRef = useRef<boolean>(false);
+  useEffect(() => { isBuddySpeakingRef.current = isBuddySpeaking; }, [isBuddySpeaking]);
   const [liveFinalText, setLiveFinalText] = useState<string>('');
   const [liveInterimText, setLiveInterimText] = useState<string>('');
   const [streamingBuddyMsgId, setStreamingBuddyMsgId] = useState<string | null>(null);
@@ -775,6 +810,8 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
         }
       }
     } catch {
+      // Never leave the orb frozen in "analyzing" when the grammar request fails or times out
+      setOrbState(curr => (curr === 'analyzing' ? 'idle' : curr));
       setSessions(prev =>
         prev.map(s =>
           s.id === params.sessionId
@@ -847,7 +884,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
 
     if (result.matched) {
       // Phase 5 — Trigger "encouraging" golden sparkle aura on "Try Again" mastery win!
-      if (!isListeningRef.current && !isBuddySpeaking) {
+      if (!isListeningRef.current && !isBuddySpeakingRef.current) {
         setOrbState('encouraging');
         setTimeout(() => {
           setOrbState(curr => (curr === 'encouraging' ? 'idle' : curr));
@@ -866,7 +903,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
   };
 
   const handleTriggerDeepThinkingOrb = () => {
-    if (!isListeningRef.current && !isBuddySpeaking) {
+    if (!isListeningRef.current && !isBuddySpeakingRef.current) {
       setOrbState('deep_thinking');
       setTimeout(() => {
         setOrbState(curr => (curr === 'deep_thinking' ? 'idle' : curr));
@@ -1119,7 +1156,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
           },
           onFriendPartialReply: (partialText, pkt, meta) => {
             if (pMarks.aiFirstToken === null) pMarks.aiFirstToken = nowPerf();
-            if (meta?.spokenCorrection && !isBuddySpeaking && !isListeningRef.current) {
+            if (meta?.spokenCorrection && !isBuddySpeakingRef.current && !isListeningRef.current) {
               setOrbState(curr => (curr === 'thinking' || curr === 'understanding' ? 'correcting' : curr));
             }
             setSessions(prev =>
@@ -1240,7 +1277,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
               )
             );
 
-            if (activeSessionRef.current?.id === pkt.sessionId && !isListeningRef.current && !isBuddySpeaking) {
+            if (activeSessionRef.current?.id === pkt.sessionId && !isListeningRef.current && !isBuddySpeakingRef.current) {
               if (analysis.utteranceCategory === 'incomplete_speech') {
                 setOrbState(curr => (curr === 'idle' || curr === 'analyzing' ? 'encouraging' : curr));
                 setTimeout(() => setOrbState(curr => (curr === 'encouraging' ? 'idle' : curr)), 1800);
@@ -1300,9 +1337,12 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
       mediaStreamRef.current = null;
     }
 
+    // Desktop: raw capture (Windows APOs muffle "-ed"/"-s" endings). Mobile: hands-free loudspeaker
+    // playback bleeds Buddy's own voice into the mic, so hardware AEC + NS must stay ON.
+    const mobileCapture = isMobileBrowser();
     const constraints: MediaTrackConstraints = {
-      echoCancellation: false,
-      noiseSuppression: false,
+      echoCancellation: mobileCapture,
+      noiseSuppression: mobileCapture,
       autoGainControl: true,
       channelCount: 1
     };
@@ -1655,7 +1695,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
     setLifecyclePhase('PHASE_02_LISTENING');
 
     const DANGLING_PAUSE_WORDS =
-      /\b(and|but|because|so|or|to|the|a|an|my|your|our|his|her|their|this|that|in|on|at|with|about|for|if|when|while|although|thinking|wondering|planning|trying|going|wanting|talking|was|were|am|is|are|have|has|had|will|would|can|could|should|um|uh|well|like)\s*$/i;
+      /\b(and|but|because|so|or|to|the|a|an|my|your|our|his|her|their|this|that|in|on|at|with|about|for|if|when|while|although|thinking|wondering|planning|trying|going|wanting|talking|was|were|am|is|are|have|has|had|will|would|can|could|should|um|uh|well|like)[\s,.…-]*$/i;
 
     const pulseOrbForSoloStt = (level: number) => {
       if (!usePureSoloBrowserStt || backupCaptureStarted) return;
@@ -1952,7 +1992,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
               const primaryAlt = item[0];
               const txt = primaryAlt?.transcript || '';
               if (item.isFinal) {
-                fin += txt + ' ';
+                fin = mergeTranscriptSegments(fin, txt) + ' ';
                 if (typeof primaryAlt?.confidence === 'number' && primaryAlt.confidence > 0) {
                   confidenceSumRef.current.total += primaryAlt.confidence;
                   confidenceSumRef.current.count += 1;
@@ -2052,11 +2092,10 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
             .replace(/\s+/g, ' ')
             .trim();
           if (burstWords) {
-            lockedTurnPrefixRef.current = [lockedTurnPrefixRef.current.trim(), burstWords]
-              .filter(Boolean)
-              .join(' ')
-              .replace(/\s+/g, ' ')
-              .trim();
+            lockedTurnPrefixRef.current = mergeTranscriptSegments(
+              lockedTurnPrefixRef.current,
+              burstWords
+            );
             finalBufferRef.current = '';
             interimBufferRef.current = '';
             setLiveFinalText(lockedTurnPrefixRef.current);

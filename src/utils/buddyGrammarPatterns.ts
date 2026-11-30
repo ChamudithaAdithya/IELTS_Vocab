@@ -47,7 +47,229 @@ export interface LocalGrammarPattern {
   isProvisional?: boolean;
 }
 
+/** Spoken-English gerund builder for the closed verb lists used by the patterns below. */
+function toGerund(verb: string): string {
+  const v = verb.toLowerCase();
+  const irregular: Record<string, string> = {
+    swim: 'swimming', run: 'running', shop: 'shopping', travel: 'travelling', chat: 'chatting',
+    sit: 'sitting', get: 'getting', stop: 'stopping', plan: 'planning', see: 'seeing'
+  };
+  if (irregular[v]) return irregular[v];
+  if (/[^e]e$/.test(v)) return `${v.slice(0, -1)}ing`;
+  return `${v}ing`;
+}
+
+/** Third-person "-s" verb back to its base form ("studies" → "study", "watches" → "watch"). */
+function toBaseVerb(verb: string): string {
+  const v = verb.toLowerCase();
+  const irregular: Record<string, string> = { has: 'have', goes: 'go', does: 'do' };
+  if (irregular[v]) return irregular[v];
+  if (/ies$/.test(v)) return `${v.slice(0, -3)}y`;
+  if (/(?:ch|sh|ss|x)es$/.test(v)) return v.slice(0, -2);
+  return v.replace(/s$/, '');
+}
+
+const MODAL_PAST_TO_BASE: Record<string, string> = {
+  went: 'go', ate: 'eat', bought: 'buy', saw: 'see', came: 'come', took: 'take', made: 'make',
+  did: 'do', gave: 'give', wrote: 'write', spoke: 'speak', met: 'meet', found: 'find', told: 'tell',
+  thought: 'think', brought: 'bring', drank: 'drink', ran: 'run', slept: 'sleep', left: 'leave'
+};
+
+/**
+ * High-frequency Sri Lankan / South Asian IELTS learner errors (v2 accuracy uplift).
+ * Every regex is clause-specific with closed verb lists to keep false positives near zero,
+ * and NONE use lookbehind (unsupported on iOS Safari < 16.4).
+ */
+const IELTS_LEARNER_PATTERNS_V2: LocalGrammarPattern[] = [
+  {
+    id: 'vf-modal-to-base',
+    regex: /\b(can|could|should|must|will|would|might|may|cannot|can't|won't|shouldn't|couldn't|wouldn't)\s+to\s+(go|do|be|see|eat|come|play|make|get|help|speak|study|work|buy|have|take|try|learn|watch|visit|meet|talk|say|tell|give|find|finish|start|cook|travel|call)\b/gi,
+    category: 'VERB_FORMS',
+    severity: 'GRAMMAR_ERROR',
+    getCorrection: (m) => `${m[1]} ${m[2]}`,
+    explanation: 'Modal verbs (can, should, will, must, might) are followed directly by the base verb — never by "to".',
+    simpleExplanation: 'No "to" after can / should / will: say "I can go", not "I can to go".',
+    explanationSi: '"can", "should", "will" වැනි modal ක්‍රියාපදවලින් පසු "to" නොයොදා මූල ක්‍රියාපදය කෙලින්ම යොදන්න.',
+    grammar_rule: 'Modal + base verb (can go, should study, will help)',
+    example: 'I can speak English quite well now.',
+    more_examples: ['You should try this restaurant.', 'We must finish the project today.'],
+    learning_tip: 'Only "ought to", "have to" and "need to" take "to" — real modals never do.',
+    confidence: 0.98
+  },
+  {
+    id: 'vf-modal-past-form',
+    regex: /\b(can|could|should|must|will|would|might|may|cannot|can't|won't|shouldn't|couldn't|wouldn't)\s+(went|ate|bought|saw|came|took|made|did|gave|wrote|spoke|met|found|told|thought|brought|drank|ran|slept|left)\b/gi,
+    category: 'VERB_FORMS',
+    severity: 'GRAMMAR_ERROR',
+    getCorrection: (m) => `${m[1]} ${MODAL_PAST_TO_BASE[m[2].toLowerCase()] || m[2]}`,
+    explanation: 'After a modal verb, always use the base form (V1), even when talking about the past ("I couldn\'t go").',
+    simpleExplanation: 'Use the base verb after could / can / will: "couldn\'t go", not "couldn\'t went".',
+    explanationSi: 'Modal ක්‍රියාපදයකින් (can, could, should, will) පසු සෑමවිටම මූල ක්‍රියාපදය (V1) යෙදේ.',
+    grammar_rule: 'Modal + V1 (could go, couldn\'t see, will buy)',
+    example: "I couldn't go to the party because I was sick.",
+    learning_tip: 'The modal already carries the time — keep the next verb in its base form.',
+    confidence: 0.98
+  },
+  {
+    id: 'vt-use-to-habit',
+    regex: /\b(I|we|they|you|he|she)\s+(?:(always|usually|never|often)\s+)?use\s+to\s+(be|go|live|play|work|study|watch|eat|have|like|love|wake|get|think|do|visit|drink|read|walk|ride|swim|stay)\b/gi,
+    category: 'VERB_TENSE',
+    severity: 'GRAMMAR_ERROR',
+    getCorrection: (m) => `${m[1]} ${m[2] ? `${m[2]} ` : ''}used to ${m[3]}`,
+    explanation: 'For past habits, the correct form is "used to" (with -d). "Use to" only appears after "did / didn\'t".',
+    simpleExplanation: 'Say "I used to play", not "I use to play".',
+    explanationSi: 'අතීතයේ පුරුද්දක් ගැන කීමට "used to" (d සහිතව) භාවිත කරන්න.',
+    grammar_rule: 'Past habit: Subject + used to + base verb',
+    example: 'I used to play cricket every evening when I was a child.',
+    learning_tip: 'The "-d" is silent-ish in speech, but it is always there: used to.',
+    confidence: 0.96
+  },
+  {
+    id: 'sva-does-verb-s',
+    regex: /\b(doesn't|does\s+not|didn't|did\s+not|does\s+(?:he|she|it)|did\s+(?:he|she|it|you|they|we))\s+(likes|wants|goes|has|knows|works|lives|plays|needs|watches|studies|thinks|eats|comes|says|makes|gets|understands)\b/gi,
+    category: 'SVA',
+    severity: 'GRAMMAR_ERROR',
+    getCorrection: (m) => `${m[1]} ${toBaseVerb(m[2])}`,
+    explanation: '"Does / doesn\'t / did" already carries the tense and the "-s", so the main verb goes back to its base form.',
+    simpleExplanation: 'After "doesn\'t" or "does", drop the -s: "She doesn\'t like…".',
+    explanationSi: '"doesn\'t" / "does" දැනටමත් -s දරන නිසා ඊළඟ ක්‍රියාපදය මූල රූපයෙන් (V1) තබන්න.',
+    grammar_rule: "does / doesn't / did + base verb",
+    example: "My brother doesn't like spicy food.",
+    more_examples: ['Does she work on weekends?', "He didn't know the answer."],
+    learning_tip: 'Only one "-s" per verb phrase: "she likes" OR "she doesn\'t like".',
+    confidence: 0.98
+  },
+  {
+    id: 'sva-everyone-are',
+    regex: /\b(everyone|everybody|someone|somebody|nobody|anyone|anybody)\s+(are|don't)\b/gi,
+    category: 'SVA',
+    severity: 'GRAMMAR_ERROR',
+    getCorrection: (m) => `${m[1]} ${m[2].toLowerCase() === 'are' ? 'is' : "doesn't"}`,
+    explanation: 'Words like "everyone", "someone" and "nobody" are grammatically singular, so they take "is" / "doesn\'t".',
+    simpleExplanation: 'Say "everyone is", not "everyone are".',
+    explanationSi: '"Everyone", "someone", "nobody" ඒකවචන ලෙස සලකන නිසා "is" / "doesn\'t" යොදන්න.',
+    grammar_rule: 'Indefinite pronouns (everyone, nobody) + singular verb',
+    example: 'Everyone is excited about the trip.',
+    learning_tip: 'Think "every ONE" — it is one, so it is singular.',
+    confidence: 0.97
+  },
+  {
+    id: 'sva-news-are',
+    regex: /\b(the\s+news)\s+(are|were)\b/gi,
+    category: 'SVA',
+    severity: 'GRAMMAR_ERROR',
+    getCorrection: (m) => `${m[1]} ${m[2].toLowerCase() === 'are' ? 'is' : 'was'}`,
+    explanation: '"News" looks plural but is an uncountable singular noun, so it takes "is / was".',
+    explanationSi: '"News" ඒකවචන (uncountable) නාම පදයක් නිසා "the news is" ලෙස කියන්න.',
+    grammar_rule: 'Uncountable "news" + singular verb',
+    example: 'The news is really surprising today.',
+    learning_tip: 'Treat "news" like "information": the news IS.',
+    confidence: 0.98
+  },
+  {
+    id: 'vt-continuous-since',
+    regex: /\b(I\s+am|I'm|we\s+are|we're|they\s+are|they're|you\s+are|you're|he\s+is|he's|she\s+is|she's)\s+(living|working|studying|learning|teaching|playing|waiting|using)\s+([^.?!]{0,30}?)\bsince(?=\s+(?:\d|last\b|january|february|march|april|may\b|june|july|august|september|october|november|december|childhood|my\s+childhood|then\b|the\s+(?:beginning|start)|this\s+morning|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday))/gi,
+    category: 'VERB_TENSE',
+    severity: 'GRAMMAR_ERROR',
+    getCorrection: (m) => {
+      const subj = m[1].split(/[\s']/)[0];
+      const aux = /^(he|she)$/i.test(subj) ? 'has' : 'have';
+      return `${subj} ${aux} been ${m[2]} ${m[3]}since`;
+    },
+    explanation: 'With "since + starting point", the action began in the past and continues now, so use the present perfect continuous ("have been + -ing").',
+    simpleExplanation: 'With "since", say "I have been living here since 2020".',
+    explanationSi: '"since" සමඟ තවමත් සිදුවන ක්‍රියාවක් සඳහා Present Perfect Continuous ("have been + -ing") යොදන්න.',
+    grammar_rule: 'have / has been + verb-ing + since + point in time',
+    example: 'I have been studying English since 2021.',
+    more_examples: ['She has been working there since last year.'],
+    learning_tip: '"Since" is a signal word — switch to "have been ...-ing".',
+    confidence: 0.96
+  },
+  {
+    id: 'vf-enjoy-to-gerund',
+    regex: /\b(enjoy|enjoys|enjoyed|finish|finishes|finished|avoid|avoids|avoided|suggest|suggested|practise|practice|practised|practiced|consider|considered|miss|missed)\s+to\s+(play|watch|read|cook|swim|travel|go|dance|sing|walk|run|study|work|talk|learn|write|draw|listen|meet|visit|do|make|eat|drive|ride|shop|speak|chat|spend|take)\b/gi,
+    category: 'VERB_FORMS',
+    severity: 'GRAMMAR_ERROR',
+    getCorrection: (m) => `${m[1]} ${toGerund(m[2])}`,
+    explanation: 'Verbs like "enjoy", "finish", "avoid" and "practise" are followed by the -ing form, not "to + verb".',
+    simpleExplanation: 'Say "I enjoy playing", not "I enjoy to play".',
+    explanationSi: '"enjoy", "finish", "avoid" වැනි ක්‍රියාපදවලින් පසු "-ing" රූපය යෙදේ ("enjoy playing").',
+    grammar_rule: 'enjoy / finish / avoid / practise + verb-ing',
+    example: 'I really enjoy playing badminton with my friends.',
+    learning_tip: 'Memorise the "-ing club": enjoy, finish, avoid, mind, practise, suggest.',
+    confidence: 0.97
+  },
+  {
+    id: 'prep-arrive-to',
+    regex: /\b(arrive|arrives|arrived|arriving)\s+to\b/gi,
+    category: 'PREPOSITIONS',
+    severity: 'GRAMMAR_ERROR',
+    getCorrection: (m, full) => {
+      const after = full.slice((m.index ?? 0) + m[0].length);
+      const cityLike = /^\s+(?!The\b)[A-Z][a-z]+/.test(after);
+      return `${m[1]} ${cityLike ? 'in' : 'at'}`;
+    },
+    explanation: '"Arrive" never takes "to". Use "arrive at" for a building or point, and "arrive in" for a city or country.',
+    simpleExplanation: 'Say "arrived at the airport" or "arrived in Colombo".',
+    explanationSi: '"Arrive" සමඟ "to" නොව "at" (ස්ථානයක්) හෝ "in" (නගරයක්/රටක්) යොදන්න.',
+    grammar_rule: 'arrive at + place · arrive in + city / country',
+    example: 'We arrived in Kandy late at night.',
+    learning_tip: 'Go TO a place, but arrive AT / IN it.',
+    confidence: 0.97
+  },
+  {
+    id: 'wc-explain-me',
+    regex: /\b(explain|explains|explained|explaining)\s+(me|us|him)\b/gi,
+    category: 'WORD_CHOICE',
+    severity: 'GRAMMAR_ERROR',
+    getCorrection: (m) => `${m[1]} to ${m[2]}`,
+    explanation: '"Explain" needs "to" before the person: "explain to me", not "explain me".',
+    simpleExplanation: 'Say "Can you explain to me…?"',
+    explanationSi: '"Explain" ක්‍රියාපදයෙන් පසු පුද්ගලයාට පෙර "to" අනිවාර්යයි ("explain to me").',
+    grammar_rule: 'explain + something + to + person',
+    example: 'Could you explain to me how this works?',
+    learning_tip: 'Explain something TO someone.',
+    confidence: 0.98
+  },
+  {
+    id: 'wc-said-me',
+    regex: /\b(said|says|say)\s+(me|him|us)\b/gi,
+    category: 'WORD_CHOICE',
+    severity: 'GRAMMAR_ERROR',
+    getCorrection: (m) => {
+      const v = m[1].toLowerCase();
+      return `${v === 'said' ? 'told' : v === 'says' ? 'tells' : 'tell'} ${m[2]}`;
+    },
+    explanation: '"Say" does not take a person as its direct object. Use "tell + person" ("told me") or "say to + person".',
+    simpleExplanation: 'Say "he told me", not "he said me".',
+    explanationSi: 'පුද්ගලයෙකුට කීම සඳහා "said me" නොව "told me" යොදන්න.',
+    grammar_rule: 'tell + person · say + something (to + person)',
+    example: 'My teacher told me to practise every day.',
+    learning_tip: 'You TELL someone, but you SAY something.',
+    confidence: 0.97
+  },
+  {
+    id: 'ss-wh-question-inversion',
+    regex: /(?:^|[.!?]\s+)(what|where|why|when|how)\s+(you|we|they|he|she|it)\s+(are|were|is|was)\s+([a-z]+ing)\b(?=[^.!?]{0,25}(?:\?|$))/gi,
+    category: 'SENTENCE_STRUCTURE',
+    severity: 'GRAMMAR_ERROR',
+    getSpan: (m) => {
+      const startOffset = m[0].search(/[A-Za-z]/);
+      return { startOffset, endOffset: m[0].length, original: m[0].slice(startOffset) };
+    },
+    getCorrection: (m) => `${m[1]} ${m[3]} ${m[2]} ${m[4]}`,
+    explanation: 'In a direct question, the helping verb comes BEFORE the subject: "Where are you going?", not "Where you are going?".',
+    simpleExplanation: 'Swap them in questions: "Where ARE YOU going?"',
+    explanationSi: 'ප්‍රශ්නයකදී උපකාරක ක්‍රියාපදය ("are / is") කර්තෘ පදයට පෙර යෙදිය යුතුය ("Where are you going?").',
+    grammar_rule: 'Wh-question: Wh-word + auxiliary + subject + verb',
+    example: 'What are you doing this weekend?',
+    learning_tip: 'Questions flip the order: "you are" becomes "are you".',
+    confidence: 0.94
+  }
+];
+
 export const LOCAL_BUDDY_PATTERNS: LocalGrammarPattern[] = [
+  ...IELTS_LEARNER_PATTERNS_V2,
   {
     id: 'ne-what-is-meaning-of',
     regex: /^what\s+is\s+the\s+meaning\s+of\s+["']?([a-zA-Z0-9-]+(?:\s+[a-zA-Z0-9-]+)?)["']?\??$/gi,
@@ -64,9 +286,15 @@ export const LOCAL_BUDDY_PATTERNS: LocalGrammarPattern[] = [
   },
   {
     id: 'vt-bare-ing-past-time',
-    regex: /\b(I|he|she|we|they|you)\s+(watching|going|doing|eating|playing|working|studying|staying|reading|cooking|buying|making|visiting|walking|running|sleeping|talking|meeting)\b(?=[^.?!]{0,40}\b(yesterday|last\s+(?:night|week|month|year|weekend|sunday|saturday|friday)|ago)\b)/gi,
+    // Clause-anchored (NO regex lookbehind — iOS Safari < 16.4 cannot parse it) so object clauses like
+    // "I saw you walking yesterday" are never flagged; only a subject opening a clause is checked.
+    regex: /(?:^|[.!?,;]\s*|\b(?:and|but|so|because|then)\s+)(I|he|she|we|they|you)\s+(watching|going|doing|eating|playing|working|studying|staying|reading|cooking|buying|making|visiting|walking|running|sleeping|talking|meeting)\b(?=[^.?!]{0,40}\b(yesterday|last\s+(?:night|week|month|year|weekend|sunday|saturday|friday)|ago)\b)/gi,
     category: 'VERB_TENSE',
     severity: 'GRAMMAR_ERROR',
+    getSpan: (m) => {
+      const tail = (m[0].match(/\S+\s+\S+$/) || [m[0]])[0];
+      return { startOffset: m[0].length - tail.length, endOffset: m[0].length, original: tail };
+    },
     getCorrection: (m) => {
       const vMap: Record<string, string> = {
         watching: 'watched',
@@ -936,10 +1164,16 @@ export const LOCAL_BUDDY_PATTERNS: LocalGrammarPattern[] = [
   },
   {
     id: 'vt-and-meet-past',
-    regex: /\b(?:(?<=yesterday[^.?!]{1,50})|(?<=went[^.?!]{1,40})|(?<=visited[^.?!]{1,40}))and\s+(meet|buy|eat|see|go)\b/gi,
+    // Rewritten without lookbehind (iOS Safari < 16.4 SyntaxError). Span targets only "and + verb".
+    regex: /\b(?:yesterday|went|visited)\b[^.?!]{1,50}?\b(and\s+(meet|buy|eat|see|go))\b/gi,
     category: 'VERB_TENSE',
     severity: 'GRAMMAR_ERROR',
+    getSpan: (m) => ({ startOffset: m[0].length - m[1].length, endOffset: m[0].length, original: m[1] }),
     getCorrection: (m) => {
+      // "I went to talk to him and see what happened" — purpose infinitive, so "see" is correct.
+      if (/\b(?:went|visited)\s+to\s+(?!(?:the|a|an|my|our|his|her|their|school|work|town|bed|church|class|university|college|campus)\b)[a-z]+\b/i.test(m[0])) {
+        return m[1];
+      }
       const past: Record<string, string> = {
         meet: 'met',
         buy: 'bought',
@@ -947,7 +1181,7 @@ export const LOCAL_BUDDY_PATTERNS: LocalGrammarPattern[] = [
         see: 'saw',
         go: 'went'
       };
-      return `and ${past[m[1].toLowerCase()] || m[1]}`;
+      return `and ${past[m[2].toLowerCase()] || m[2]}`;
     },
     explanation: 'The second action happened in the same past timeframe as the first action, so keep both verbs in the past tense.',
     explanationSi: 'පළමු ක්‍රියාව අතීත කාලයෙන් ඇති නිසා "and" වලින් පසුව එන දෙවන ක්‍රියාවද අතීත කාලයෙන් තැබිය යුතුය.',

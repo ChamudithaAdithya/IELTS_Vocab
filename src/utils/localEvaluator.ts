@@ -323,8 +323,10 @@ const GRAMMAR_RULES: PatternRule[] = [
   },
   {
     id: 'omitted-the-government',
-    regex: /\b(?<!the\s)(government|environment|public)\s+(should|must|can|is|plays|has)\b/gi,
-    replacement: 'the $1 $2',
+    // No lookbehind (iOS Safari < 16.4): capture an optional preceding "the" and skip when present.
+    regex: /\b(the\s+)?(government|environment|public)\s+(should|must|can|is|plays|has)\b/gi,
+    replacement: ((full: string, the: string | undefined, noun: string, verb: string) =>
+      the ? full : `the ${noun} ${verb}`) as any,
     title: 'Missing Definite Article: "the government / the environment"',
     category: 'Grammar',
     severity: 'Medium',

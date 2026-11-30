@@ -1809,12 +1809,19 @@ export function punctuateSpokenTranscript(rawText: string): string {
     'it (?:is|was|will|has|had|seems|looks|sounds|feels|provides|offers|helps|became|becomes)',
     'there (?:is|are|was|were|will be|have been|has been)',
     'this (?:is|was|will|has|gives|provides|means|allows)',
-    '(?<!(?:what a|what an|how)[^.?!]*?)that (?:is|was|will|has|gives|provides|means)'
+    'that (?:is|was|will|has|gives|provides|means)'
   ].join('|');
 
   const clauseRegex = new RegExp(`\\b([a-zA-Z0-9]+)\\s+(${clauseOpeners})\\b`, 'gi');
-  text = text.replace(clauseRegex, (match, prevWord, opener) => {
+  text = text.replace(clauseRegex, (match, prevWord, opener, offset: number, whole: string) => {
     const lowerPrev = prevWord.toLowerCase();
+    // Replaces a former regex lookbehind (crashes iOS Safari < 16.4): keep "what a ... that is" / "how ... that is" intact.
+    if (/^that\b/i.test(opener)) {
+      const sentenceSoFar = whole.slice(0, offset + match.length - opener.length).split(/[.!?]/).pop() || '';
+      if (/\b(?:what an?|how)\b/i.test(sentenceSoFar)) {
+        return match;
+      }
+    }
     if (nonSentenceEnders.has(lowerPrev)) {
       return match;
     }

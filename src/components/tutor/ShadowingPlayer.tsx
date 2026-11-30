@@ -60,7 +60,7 @@ function splitModelIntoSentences(text: string): string[] {
   const raw = text
     .trim()
     .replace(/\s+/g, ' ')
-    .split(/(?<=[.?!])\s+/)
+    .replace(/([.?!])\s+/g, '$1\u0000').split('\u0000')
     .map(s => s.trim())
     .filter(s => s.length > 3);
   return raw.length > 0 ? raw : [text.trim()];

@@ -396,7 +396,7 @@ export async function orchestrateBuddyTurn(params: {
 
   const followUpQuestion =
     conversationalResponse
-      .split(/(?<=[.!?])\s+/)
+      .replace(/([.!?])\s+/g, '$1\u0000').split('\u0000')
       .map(s => s.trim())
       .reverse()
       .find(s => s.endsWith('?')) || null;

@@ -482,8 +482,8 @@ export function buildSpokenCorrection(
   // Smart multi-sentence focus: if the user spoke 2 short sentences (e.g. "Nothing much. I just stay at home.")
   // and ONLY one sentence changed, quote just the changed sentence so Lingo Buddy sounds concise and natural!
   let targetSentenceToQuote = corrClean;
-  const origParts = origClean.split(/(?<=[.!?])\s+/).map(s => s.trim()).filter(Boolean);
-  const corrParts = corrClean.split(/(?<=[.!?])\s+/).map(s => s.trim()).filter(Boolean);
+  const origParts = origClean.replace(/([.!?])\s+/g, '$1\u0000').split('\u0000').map(s => s.trim()).filter(Boolean);
+  const corrParts = corrClean.replace(/([.!?])\s+/g, '$1\u0000').split('\u0000').map(s => s.trim()).filter(Boolean);
   if (origParts.length > 1 && origParts.length === corrParts.length) {
     const changedParts = corrParts.filter(
       (cp, idx) => cp.toLowerCase() !== origParts[idx].toLowerCase()
@@ -513,7 +513,7 @@ export function buildSpokenCorrection(
 
   const primary = actionable.find(m => m.severity === 'GRAMMAR_ERROR') || actionable[0];
   const rawShortNote = (primary.simpleExplanation || primary.explanation || '')
-    .split(/(?<=[.!?])\s+/)[0]
+    .replace(/([.!?])\s+/g, '$1\u0000').split('\u0000')[0]
     .trim();
   const shortNote = rawShortNote
     ? /[.!?]$/.test(rawShortNote)
