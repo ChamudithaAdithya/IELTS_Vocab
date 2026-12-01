@@ -245,24 +245,22 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
   useEffect(() => { buddyMemoryRef.current = buddyMemory; }, [buddyMemory]);
   useEffect(() => { learningAnalyticsRef.current = learningAnalytics; }, [learningAnalytics]);
 
-  // Real-Time Live Web Speech Engine (v4 always defaults to instant browser Live Streaming STT
-  // so the user sees live words as they speak and gets 0ms instant responses with NO "Transcribing" wait!)
+  // Verbatim Speech-to-Text Engine (v5 matches SpeakingTutorView: defaults to 'gemini-cloud'
+  // 16kHz raw acoustic verbatim transcription with 0% autocorrect whenever a Gemini API key is connected,
+  // avoiding Chrome/Android Web Speech API's predictive autocorrect that alters learner words!)
   const [speechEngine, setSpeechEngine] = useState<BuddySpeechEngine>(() => {
     try {
-      const hasSpeechRec =
-        typeof window !== 'undefined' &&
-        Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
       const hasKey = Boolean(loadApiKey());
-      const v4Choice = localStorage.getItem('lingo_buddy_stt_engine_v4') as string | null;
-      if (v4Choice === 'gemini-cloud' || v4Choice === 'live-solo') {
-        if (v4Choice === 'gemini-cloud' && !hasKey) return 'live-solo';
-        return v4Choice;
+      const v5Choice = localStorage.getItem('lingo_buddy_stt_engine_v5') as string | null;
+      if (v5Choice === 'gemini-cloud' || v5Choice === 'live-solo') {
+        if (v5Choice === 'gemini-cloud' && !hasKey) return 'live-solo';
+        return v5Choice;
       }
-      const preferred: BuddySpeechEngine = hasSpeechRec ? 'live-solo' : hasKey ? 'gemini-cloud' : 'live-solo';
-      localStorage.setItem('lingo_buddy_stt_engine_v4', preferred);
+      const preferred: BuddySpeechEngine = hasKey ? 'gemini-cloud' : 'live-solo';
+      localStorage.setItem('lingo_buddy_stt_engine_v5', preferred);
       return preferred;
     } catch {
-      return 'live-solo';
+      return loadApiKey() ? 'gemini-cloud' : 'live-solo';
     }
   });
   const [recognitionLang, setRecognitionLang] = useState<string>(() => {
@@ -377,7 +375,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
     speechEnd: number | null;
   }>({ speechStart: null, firstPartialSTT: null, lastPartialSTT: null, speechEnd: null });
   const speculativeSttAbortRef = useRef<AbortController | null>(null);
-  const speculativeSttPromiseRef = useRef<Promise<string> | null>(null);
+  const speculativeSttPromiseRef = useRef<{ promise: Promise<string>; wavBytes: number } | null>(null);
   const rollingChunkTimerRef = useRef<any>(null);
   const inFlightTurnSigRef = useRef<string>('');
   const activeTtsQueueRef = useRef<RealtimeTtsQueue | null>(null);
@@ -1355,6 +1353,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
 
     // Grab any already in-flight speculative pause STT promise BEFORE cleanup!
     const inFlightSpeculativeStt = speculativeSttPromiseRef.current;
+    const inFlightSpecAbort = speculativeSttAbortRef.current;
     speculativeSttPromiseRef.current = null;
     speculativeSttAbortRef.current = null;
 
@@ -1493,16 +1492,25 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
       }
     }
 
-    // PATH B: Reuse already-running Speculative Pause STT OR run fast 16kHz WAV Gemini SSE!
+    // PATH B: Reuse Speculative Pause STT ONLY if no extra audio was spoken after the snapshot,
+    // otherwise transcribe the complete final 16kHz studio WAV verbatim via Gemini!
     if ((inFlightSpeculativeStt || conditionedPcmResult) && currentKey) {
       setOrbState('transcribing');
       setLifecyclePhase('PHASE_03_TRANSCRIBING');
       if (liveStreamedTranscript) {
         setLiveInterimText(liveStreamedTranscript);
       }
+      const canReuseSpeculative = Boolean(
+        inFlightSpeculativeStt &&
+          (!conditionedPcmResult ||
+            Math.abs(conditionedPcmResult.wavBlob.size - inFlightSpeculativeStt.wavBytes) <= 9600)
+      );
+      if (!canReuseSpeculative && inFlightSpecAbort) {
+        try { inFlightSpecAbort.abort(); } catch {}
+      }
       try {
-        const geminiText = inFlightSpeculativeStt
-          ? await inFlightSpeculativeStt
+        const geminiText = canReuseSpeculative && inFlightSpeculativeStt
+          ? await inFlightSpeculativeStt.promise
           : await transcribeAudioBlobWithGemini(
               currentKey,
               selectedModel || loadModel(),
@@ -1510,7 +1518,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
               recognitionLangRef.current,
               {
                 isPreConditionedWav: true,
-                timeoutMs: liveStreamedTranscript ? 3200 : 4200,
+                timeoutMs: 7500,
                 onPartialTranscript: (partial) => {
                   const ts = nowPerf();
                   if (activeSpeechPerfRef.current.firstPartialSTT === null) {
@@ -1534,10 +1542,10 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
         await processFinalizedUserTurn({
           rawTranscript: resolvedText,
           engine: activeEngine === 'gemini-cloud' ? 'gemini-cloud' : 'live-solo',
-          sttEngineDetail: inFlightSpeculativeStt
-            ? 'speculative-live-16k-wav'
+          sttEngineDetail: canReuseSpeculative
+            ? 'speculative-verbatim-16k-wav'
             : activeEngine === 'gemini-cloud'
-            ? 'gemini-sse-16k-wav'
+            ? 'gemini-verbatim-16k-wav'
             : 'gemini-fallback-16k-wav',
           recordedAudioUrl,
           durationSec,
@@ -1834,7 +1842,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
                   const silenceMs = now - silenceStartedAt;
                   if (
                     enable16kPcm &&
-                    silenceMs >= 420 &&
+                    silenceMs >= 1600 &&
                     !speculativeSttPromiseRef.current &&
                     currentKeyForTurn &&
                     livePcmCaptureRef.current
@@ -1843,26 +1851,29 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
                     if (snap) {
                       const specAbort = new AbortController();
                       speculativeSttAbortRef.current = specAbort;
-                      speculativeSttPromiseRef.current = transcribeAudioBlobWithGemini(
-                        currentKeyForTurn,
-                        selectedModel || loadModel(),
-                        snap.wavBlob,
-                        recognitionLangRef.current,
-                        {
-                          isPreConditionedWav: true,
-                          signal: specAbort.signal,
-                          timeoutMs: 3600,
-                          onPartialTranscript: (partial) => {
-                            if (!partial) return;
-                            const ts = nowPerf();
-                            if (activeSpeechPerfRef.current.firstPartialSTT === null) {
-                              activeSpeechPerfRef.current.firstPartialSTT = ts;
+                      speculativeSttPromiseRef.current = {
+                        wavBytes: snap.wavBlob.size,
+                        promise: transcribeAudioBlobWithGemini(
+                          currentKeyForTurn,
+                          selectedModel || loadModel(),
+                          snap.wavBlob,
+                          recognitionLangRef.current,
+                          {
+                            isPreConditionedWav: true,
+                            signal: specAbort.signal,
+                            timeoutMs: 6500,
+                            onPartialTranscript: (partial) => {
+                              if (!partial) return;
+                              const ts = nowPerf();
+                              if (activeSpeechPerfRef.current.firstPartialSTT === null) {
+                                activeSpeechPerfRef.current.firstPartialSTT = ts;
+                              }
+                              activeSpeechPerfRef.current.lastPartialSTT = ts;
+                              if (isListeningRef.current) setLiveInterimText(partial);
                             }
-                            activeSpeechPerfRef.current.lastPartialSTT = ts;
-                            if (isListeningRef.current) setLiveInterimText(partial);
                           }
-                        }
-                      );
+                        )
+                      };
                     }
                   }
 
@@ -2106,12 +2117,13 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
       }
     };
 
-    if (SpeechRecognition) {
+    // Zero-Conflict Recording Starter (matches SpeakingTutorView): STRICTLY runs ONE mic engine at a time!
+    // - 'live-solo': Pure browser SpeechRecognition ONLY (zero getUserMedia contention).
+    // - 'gemini-cloud': Exclusive 16kHz raw WAV acoustic capture + Gemini 0%-autocorrect verbatim transcription
+    //   (NEVER runs browser SpeechRecognition concurrently so Android/iOS/Windows mic streams stay 100% clean!).
+    if (usePureSoloBrowserStt) {
       launchRecognitionInstance();
-    }
-
-    // 2. Only open concurrent WebAudio/MediaRecorder when in 'gemini-cloud' mode (or when SpeechRecognition is unsupported)
-    if (!usePureSoloBrowserStt) {
+    } else {
       await startWebAudioCapture(true);
     }
   };
@@ -2232,6 +2244,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
     setSpeechEngine(eng);
     setStatusNotice(null);
     try {
+      localStorage.setItem('lingo_buddy_stt_engine_v5', eng);
       localStorage.setItem('lingo_buddy_stt_engine_v4', eng);
       localStorage.setItem('lingo_buddy_stt_engine_v3', eng);
       localStorage.setItem('lingo_buddy_stt_engine_v2', eng);
@@ -2740,6 +2753,9 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
         onKeyUpdated={(newKey, newModel) => {
           setApiKey(newKey);
           setSelectedModel(newModel);
+          if (newKey.trim() && speechEngineRef.current !== 'gemini-cloud') {
+            handleSelectEngine('gemini-cloud');
+          }
         }}
       />
     </div>

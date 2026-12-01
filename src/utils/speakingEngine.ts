@@ -1516,7 +1516,7 @@ RULES:
 
     const generationConfig: Record<string, any> = {
       temperature: 0.0,
-      maxOutputTokens: options?.isLiveRollingChunk ? 64 : 160
+      maxOutputTokens: options?.isLiveRollingChunk ? 96 : 320
     };
     applyZeroLatencyThinkingConfig(generationConfig, candidateModel);
 
