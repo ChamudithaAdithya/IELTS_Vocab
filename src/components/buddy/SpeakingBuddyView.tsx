@@ -1456,7 +1456,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
     const rawElapsedSec = (Date.now() - listenStartedAtRef.current) / 1000;
     const durationSec =
       conditionedPcmResult?.durationSec ||
-      Math.max(1, Math.round(rawElapsedSec - (reason === 'vad' ? 1.5 : 0)));
+      Math.max(1, Math.round(rawElapsedSec - (reason === 'vad' ? 5.0 : 0)));
 
     const activeEngine = speechEngineRef.current;
     const currentKey = apiKey || loadApiKey();
@@ -1680,14 +1680,9 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
       if (!continuousModeRef.current || !isListeningRef.current) return;
       const preview = getCombinedLiveTranscript();
       if (!preview) return;
-      const wordCount = preview.split(/\s+/).filter(Boolean).length;
-      // Snappy conversational turn-taking: ~1.15s on complete sentences, while preserving a generous
-      // ~1.85s thinking pause whenever the learner trails off on a connector/preposition ("and", "because", "um").
-      const waitMs = DANGLING_PAUSE_WORDS.test(preview)
-        ? 1850
-        : wordCount < 3
-        ? 1280
-        : 1150;
+      // Generous 5-second thinking/speaking pause window (5.8s if trailing on a connector like "and", "because", "um")
+      // so learners never get cut off mid-thought; user can also tap Done anytime to send immediately!
+      const waitMs = DANGLING_PAUSE_WORDS.test(preview) ? 5800 : 5000;
       vadPauseTimerRef.current = setTimeout(() => {
         if (!isListeningRef.current) return;
         activeSpeechPerfRef.current.speechEnd = nowPerf();
@@ -1873,7 +1868,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
 
                   const liveText = getCombinedLiveTranscript();
                   const silenceBudget =
-                    liveText && DANGLING_PAUSE_WORDS.test(liveText) ? 2200 : 1550;
+                    liveText && DANGLING_PAUSE_WORDS.test(liveText) ? 5800 : 5000;
                   if (silenceMs >= silenceBudget) {
                     void finalizeCapturedTurn('vad');
                     return;
@@ -2080,7 +2075,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
             totalWordsSoFar.length > 0 &&
             continuousModeRef.current &&
             speechEngineRef.current === 'live-solo' &&
-            silentSinceLastWordMs >= 1650 &&
+            silentSinceLastWordMs >= 4800 &&
             !DANGLING_PAUSE_WORDS.test(totalWordsSoFar)
           ) {
             void finalizeCapturedTurn('stt-end');
@@ -2272,7 +2267,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
   const orbStatusSubtitle =
     orbState === 'listening'
       ? continuousMode
-        ? 'Listening — speak freely, pause ~2s to send or tap Stop'
+        ? 'Listening — speak freely, pause ~5s to send or tap Done'
         : 'Listening — tap Stop & Send when finished'
       : orbState === 'transcribing'
         ? 'Converting voice to text...'
