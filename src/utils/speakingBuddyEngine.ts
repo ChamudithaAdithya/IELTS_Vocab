@@ -681,10 +681,10 @@ export function splitLeadingSpokenRecast(
 
   const recastMatch =
     clean.match(
-      /^((?:you\s+can\s+say|a\s+more\s+natural\s+way\s+to\s+say\s+that\s+is),?\s*["'“]([^"'”]+)["'”][.!?]*)\s*([\s\S]*)$/i
+      /^((?:you\s+(?:can|should)\s+say|try\s+saying|a\s+more\s+natural\s+way\s+to\s+say\s+that\s+is),?\s*["'“]([^"'”]+)["'”][.!?]*)\s*([\s\S]*)$/i
     ) ||
     clean.match(
-      /^([^\n"'“]{3,240}?[\u0D80-\u0DFF][^\n"'“]*?(?:you\s+can\s+say|a\s+more\s+natural\s+way\s+to\s+say\s+that\s+is),?\s*["'“]([^"'”]+)["'”][.!?]*)\s*([\s\S]*)$/i
+      /^([^\n"'“]{3,240}?[\u0D80-\u0DFF][^\n"'“]*?(?:you\s+(?:can|should)\s+say|try\s+saying|a\s+more\s+natural\s+way\s+to\s+say\s+that\s+is),?\s*["'“]([^"'”]+)["'”][.!?]*)\s*([\s\S]*)$/i
     );
   if (!recastMatch) {
     return {
@@ -987,6 +987,22 @@ export async function generateBuddyFriendReply(params: {
       : '1. SPOKEN GRAMMAR COACHING: If the User\'s latest message has ANY grammatical, verb-tense, article, preposition, plural, word-order, or unnatural-phrasing mistake, you MUST tell them first by starting your reply with: You can say, "<natural corrected sentence>." (no long grammar lecture), and THEN immediately react and ask 1 related follow-up question! If their English is already correct, do NOT output "You can say...".'
     : '1. Do NOT output Sinhala or "You can say..." (either no grammar correction is needed or it was already spoken right before your text). Write ONLY your natural English reaction + 1 English follow-up question.';
 
+  // Collect recent Buddy opening reactions & questions so Gemini NEVER repeats itself across turns
+  const recentBuddyOpenings = priorHistory
+    .filter(m => m.role === 'buddy')
+    .slice(-3)
+    .map(m => {
+      const txt = (m.conversationalResponse || m.text || '').trim();
+      const firstSent = txt.replace(/([.!?])\s+/g, '$1\u0000').split('\u0000')[0]?.trim() || '';
+      const lastQ = txt.replace(/([.!?])\s+/g, '$1\u0000').split('\u0000').reverse().find(s => s.trim().endsWith('?'))?.trim() || '';
+      return [firstSent.slice(0, 45), lastQ.slice(0, 65)].filter(Boolean).join(' / ');
+    })
+    .filter(Boolean);
+  const antiRepetitionRule =
+    recentBuddyOpenings.length > 0
+      ? `7. ANTI-REPETITION: NEVER repeat the same opening reaction, sentence pattern, or follow-up question from earlier Buddy turns (avoid reusing: ${recentBuddyOpenings.join(' | ')}). Always bring fresh phrasing and advance the conversation!`
+      : '7. ANTI-REPETITION: Vary your opening reactions and follow-up questions on every turn — never repeat the same phrasing.';
+
   // Ultra-compact, low-prefill-latency tutor prompt
   const prompt = `You are Lingo Buddy, a friendly, patient English conversation partner for beginner/intermediate learners (${personalityCfg.label}, ${mode}).
 Context: ${coherenceNotice}
@@ -998,6 +1014,7 @@ ${rule1CorrectionInstruction}
 4. If the learner's sentence is incomplete ("About my...", "I was thinking..."), encourage them naturally to finish their thought without correcting grammar. NEVER say "Take your time" or "I'm all ears".
 5. On "I didn't understand" / "What do you mean?" / "Can you explain?", rephrase your last question in simpler English + short example (never repeat verbatim).
 6. Follow topic changes immediately and maintain the learner's chosen topic. Plain text only.
+${antiRepetitionRule}
 
 History:
 ${recentTurns}
@@ -1011,15 +1028,23 @@ Buddy:`;
 
   let lastFailReason = 'Gemini unavailable';
   let didLiveDiscovery = false;
+  let emittedAnySentenceToCaller = false;
+  const emittedSentenceSignatures = new Set<string>();
 
   for (let idx = 0; idx < candidateModels.length; idx++) {
     const candidateModel = candidateModels[idx];
+    let accumulated = '';
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 4500);
+      let timeoutId: ReturnType<typeof setTimeout> = setTimeout(() => controller.abort(), 5500);
+      const bumpStreamWatchdog = () => {
+        clearTimeout(timeoutId);
+        timeoutId = setTimeout(() => controller.abort(), 8500);
+      };
 
       const generationConfig: Record<string, any> = {
-        temperature: 0.55,
+        temperature: 0.72,
+        topP: 0.92,
         maxOutputTokens: shouldGeminiSpeakCorrection ? (useSinhalaCorrection ? 190 : 135) : 95
       };
       applyZeroLatencyThinkingConfig(generationConfig, candidateModel);
@@ -1054,25 +1079,45 @@ Buddy:`;
 
       markVerifiedFastVoiceModel(candidateModel, apiKey);
 
-      let accumulated = '';
       let emittedCursor = 0;
 
       const emitSentenceSafely = (rawSent: string) => {
         if (!onSentenceReady) return;
-        const s = rawSent.trim();
+        const s = rawSent.replace(/^["“]+/, '').replace(/["”]+$/, (m) => {
+          // Keep closing quote if there's an opening quote inside the sentence
+          const opens = (rawSent.match(/["“]/g) || []).length;
+          return opens > 1 ? m : '';
+        }).trim();
         if (!s) return;
         // Never speak a duplicate recast if Tier-1 already spoke one, or if Gemini echoed the exact input unchanged!
-        if (/^(?:you\s+can\s+say|a\s+more\s+natural\s+way\s+to\s+say\s+that\s+is)\b/i.test(s)) {
+        if (/^(?:you\s+(?:can|should)\s+say|try\s+saying|a\s+more\s+natural\s+way\s+to\s+say\s+that\s+is)\b/i.test(s)) {
           if (!shouldGeminiSpeakCorrection) return;
           const check = splitLeadingSpokenRecast(s, userText);
           if (!check.spokenCorrection) return;
         }
-        onSentenceReady(stripRepetitiveCliches(s));
+        if (!shouldGeminiSpeakCorrection && /^[\u0D80-\u0DFF]/.test(s)) {
+          // Tier-1 already spoke the Sinhala correction tip — never double-speak another Sinhala tip!
+          return;
+        }
+        const cleanedFinal = stripRepetitiveCliches(s);
+        const sig = cleanedFinal
+          .toLowerCase()
+          .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (!sig || emittedSentenceSignatures.has(sig)) return;
+        emittedSentenceSignatures.add(sig);
+        emittedAnySentenceToCaller = true;
+        onSentenceReady(cleanedFinal);
       };
+
+      // Monotonic cleaner: NEVER shifts index 0 retroactively when a closing quote arrives at end-of-stream!
+      const cleanMonotonic = (raw: string): string =>
+        raw.replace(/\*\*/g, '').replace(/^\s*["“]?/, '');
 
       const flushReadySentences = (forceAll: boolean = false) => {
         if (!onSentenceReady) return;
-        const cleaned = unwrapWholeOuterQuotes(accumulated.replace(/\*\*/g, ''));
+        const cleaned = cleanMonotonic(accumulated);
         let remaining = cleaned.slice(emittedCursor);
         if (!remaining.trim()) return;
 
@@ -1086,23 +1131,21 @@ Buddy:`;
         }
 
         // Real-time low-latency sentence & phrase splitter:
-        //  - Flushes the VERY FIRST complete sentence ("Nice!", "Got it!", "That's cool!") IMMEDIATELY
-        //    without waiting for Sentence 2 so voice playback starts on the earliest possible token!
-        //  - Splits Segment 0 at early punctuation (, ; — :) after >=3 words OR at a natural connector
-        //    after >=7 words so comma-less sentences never wait for full LLM generation!
+        //  - Requires trailing whitespace (`\s+`) during streaming so ellipses (`...`) or mid-chunk
+        //    periods NEVER split prematurely or repeat!
         while (true) {
           remaining = cleaned.slice(emittedCursor);
-          const sentMatch = remaining.match(/^([\s\S]*?[.!?]+["'”’)]*)(?:\s+|$)/);
+          const sentMatch = remaining.match(/^([\s\S]*?[.!?]+["'”’)]*)\s+/);
           if (sentMatch && sentMatch[1].trim().length >= 2) {
             const candidate = sentMatch[1].trim();
-            const isSpokenRecast = /^you\s+can\s+say|^a\s+more\s+natural/i.test(candidate);
+            const isSpokenRecast = /^you\s+(?:can|should)\s+say|^try\s+saying|^a\s+more\s+natural/i.test(candidate);
             const doubleQuotes = (candidate.match(/["“”]/g) || []).length;
             if (doubleQuotes === 1 && isSpokenRecast) {
               break;
             }
             if (emittedCursor > 0 && !isSpokenRecast && candidate.length < 6) {
               const afterFirst = remaining.slice(sentMatch[0].length);
-              const secondSentMatch = afterFirst.match(/^([\s\S]*?[.!?]+["'”’)]*)(?:\s+|$)/);
+              const secondSentMatch = afterFirst.match(/^([\s\S]*?[.!?]+["'”’)]*)\s+/);
               if (secondSentMatch && secondSentMatch[1].trim().length >= 2) {
                 const combinedPair = `${candidate} ${secondSentMatch[1].trim()}`;
                 emitSentenceSafely(combinedPair);
@@ -1117,7 +1160,7 @@ Buddy:`;
           }
           if (
             emittedCursor === 0 &&
-            !/^(?:you\s+can\s+say|a\s+more\s+natural)/i.test(remaining.trim()) &&
+            !/^(?:you\s+(?:can|should)\s+say|try\s+saying|a\s+more\s+natural)/i.test(remaining.trim()) &&
             !/[\u0D80-\u0DFF]/.test(remaining.slice(0, 24))
           ) {
             const clauseMatch = remaining.match(/^((?:\S+\s+){2,}\S+[,;—:])\s+/);
@@ -1145,7 +1188,11 @@ Buddy:`;
         if (!shouldGeminiSpeakCorrection) {
           const stripped = cleanSoFar
             .replace(
-              /^(?:you\s+can\s+say|a\s+more\s+natural\s+way\s+to\s+say\s+that\s+is),?\s*["'“][^"'”]+["'”][.!?]*\s*/i,
+              /^[^\n"'“]{0,200}?[\u0D80-\u0DFF][^\n"'“]*?(?:you\s+(?:can|should)\s+say|try\s+saying|a\s+more\s+natural\s+way\s+to\s+say\s+that\s+is),?\s*["'“][^"'”]+["'”][.!?]*\s*/i,
+              ''
+            )
+            .replace(
+              /^(?:you\s+(?:can|should)\s+say|try\s+saying|a\s+more\s+natural\s+way\s+to\s+say\s+that\s+is),?\s*["'“][^"'”]+["'”][.!?]*\s*/i,
               ''
             )
             .trim();
@@ -1168,6 +1215,7 @@ Buddy:`;
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
+          bumpStreamWatchdog();
           sseBuffer += decoder.decode(value, { stream: true });
 
           const lines = sseBuffer.split('\n');
@@ -1223,7 +1271,11 @@ Buddy:`;
       if (!shouldGeminiSpeakCorrection) {
         finalReply = cleanedAccumulated
           .replace(
-            /^(?:you\s+can\s+say|a\s+more\s+natural\s+way\s+to\s+say\s+that\s+is),?\s*["'“][^"'”]+["'”][.!?]*\s*/i,
+            /^[^\n"'“]{0,200}?[\u0D80-\u0DFF][^\n"'“]*?(?:you\s+(?:can|should)\s+say|try\s+saying|a\s+more\s+natural\s+way\s+to\s+say\s+that\s+is),?\s*["'“][^"'”]+["'”][.!?]*\s*/i,
+            ''
+          )
+          .replace(
+            /^(?:you\s+(?:can|should)\s+say|try\s+saying|a\s+more\s+natural\s+way\s+to\s+say\s+that\s+is),?\s*["'“][^"'”]+["'”][.!?]*\s*/i,
             ''
           )
           .trim();
@@ -1237,6 +1289,7 @@ Buddy:`;
       }
 
       if (!finalReply) {
+        if (emittedAnySentenceToCaller) break;
         lastFailReason = 'Gemini returned empty text';
         continue;
       }
@@ -1259,8 +1312,33 @@ Buddy:`;
     } catch (err: any) {
       lastFailReason =
         err?.name === 'AbortError'
-          ? 'Gemini timed out (>5.8s)'
+          ? 'Gemini stream timed out'
           : `Gemini network error (${err?.message || 'unknown'})`;
+      // CRITICAL ANTI-REPETITION GUARD: If we ALREADY streamed sentences to TTS, NEVER retry
+      // another model or fall back to Local Engine (that would speak a second reply on top of the first!).
+      if (emittedAnySentenceToCaller && accumulated.trim()) {
+        const partialClean = stripRepetitiveCliches(
+          unwrapWholeOuterQuotes(accumulated.replace(/\*\*/g, ''))
+        );
+        const split = shouldGeminiSpeakCorrection
+          ? splitLeadingSpokenRecast(partialClean, userText)
+          : { cleanedFullText: partialClean, spokenCorrection: '', conversationalResponse: partialClean, correctionType: 'none' as const };
+        const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        return {
+          reply: split.cleanedFullText || partialClean,
+          spokenCorrection: split.spokenCorrection || undefined,
+          conversationalResponse: split.conversationalResponse || partialClean,
+          correctionType: split.correctionType,
+          source: 'gemini',
+          providerRequested: 'gemini',
+          intent,
+          conversationalIntent,
+          activeTopic: ctx.activeTopic,
+          activeSubject: ctx.activeSubject,
+          latencyMs: Math.max(1, Math.round(t1 - t0)),
+          firstTokenMs: Math.max(1, Math.round((firstTokenAt ?? t1) - t0))
+        };
+      }
     }
   }
 

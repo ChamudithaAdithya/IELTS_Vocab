@@ -465,7 +465,23 @@ export async function orchestrateBuddyTurn(params: {
     ? { spokenCorrection: '', correctionRequired: false, correctionType: 'none' as const }
     : buildSpokenCorrection(grammarAnalysis, intensity, explanationLangMode);
 
-  if (!activeSpokenCorrection && verifiedDeepRecast.correctionRequired) {
+  // Guard against duplicate spoken corrections: if Brain 1 (Gemini) ALREADY spoke a correction
+  // using slightly varied wording or Sinhala, NEVER fire `onLateSpokenCorrection` to repeat it!
+  const replyNorm = (baseFriendResult.reply || '').toLowerCase();
+  const corrNorm = (grammarAnalysis.corrected_sentence || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9'\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const corrWords = corrNorm.split(' ').filter(w => w.length >= 3);
+  const replyAlreadyCoversCorrection =
+    Boolean(activeSpokenCorrection) ||
+    /[\u0D80-\u0DFF]/.test(baseFriendResult.reply || '') ||
+    /\b(?:you\s+(?:can|should)\s+say|try\s+saying|better\s+to\s+say|more\s+natural\s+way)\b/i.test(replyNorm) ||
+    (corrWords.length >= 3 &&
+      corrWords.filter(w => replyNorm.includes(w)).length / corrWords.length >= 0.8);
+
+  if (!replyAlreadyCoversCorrection && verifiedDeepRecast.correctionRequired) {
     activeSpokenCorrection = verifiedDeepRecast.spokenCorrection;
     activeCorrectionType = verifiedDeepRecast.correctionType;
     friendResult = buildPayload(grammarAnalysis);

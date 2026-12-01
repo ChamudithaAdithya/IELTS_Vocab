@@ -483,7 +483,7 @@ export function unlockAudioOutput(): void {
     try {
       const audio = getSharedPlaybackAudio();
       audio.muted = false;
-      audio.volume = 0.01;
+      audio.volume = 1.0;
       audio.src = SILENT_UNLOCK_WAV_URI;
       const p = audio.play();
       if (p !== undefined) {
@@ -1978,6 +1978,8 @@ export function createRealtimeTtsQueue(options: {
       currentBlobUrl = blobUrl;
 
       const audio = preparePlaybackAudio(blobUrl);
+      audio.muted = false;
+      audio.volume = 1.0;
       audio.playbackRate = Math.max(0.75, Math.min(1.3, options.voiceConfig.rate || 1.0));
 
       const cleanupUrl = () => {
@@ -1992,6 +1994,8 @@ export function createRealtimeTtsQueue(options: {
 
       audio.onplay = () => {
         audioUnlocked = true;
+        audio.muted = false;
+        audio.volume = 1.0;
         if (!isAlive()) {
           audio.pause();
           cleanupUrl();
@@ -2144,6 +2148,7 @@ export function createRealtimeTtsQueue(options: {
     });
 
   let lastGeminiError: string | undefined;
+  const enqueuedNormalizedSentences = new Set<string>();
 
   const pump = async () => {
     if (isPlayingLoop) return;
@@ -2181,6 +2186,17 @@ export function createRealtimeTtsQueue(options: {
     enqueue(sentence: string) {
       const clean = sentence.replace(/[*_#`~[\]]/g, '').trim();
       if (!clean || !isAlive()) return;
+      // Anti-repetition TTS guard: never synthesize or play the same sentence twice in one turn!
+      const normKey = clean
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!normKey || enqueuedNormalizedSentences.has(normKey)) return;
+      for (const existing of enqueuedNormalizedSentences) {
+        if (normKey.length >= 16 && existing.includes(normKey)) return;
+      }
+      enqueuedNormalizedSentences.add(normKey);
       markReqStart();
 
       const idx = items.length;

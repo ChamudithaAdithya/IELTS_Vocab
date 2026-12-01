@@ -102,10 +102,15 @@ function decodeBase64ToUint8Array(base64: string): Uint8Array {
 
 /**
  * Wraps raw 16-bit signed little-endian mono PCM (e.g. `audio/L16;codec=pcm;rate=24000`)
- * in a standard 44-byte RIFF/WAVE header with a tiny 3ms click-free fade-in/out.
+ * in a standard 44-byte RIFF/WAVE header with:
+ *  1. Broadcast-grade active-speech RMS loudness normalization (lifts quiet Gemini PCM by up to +12.5 dB
+ *     so mobile phone speakers sound crisp and clearly audible without needing external gain)
+ *  2. Smooth soft-knee `tanh` peak limiter above 0.85 full-scale (ceiling 0.97) to guarantee zero clipping
+ *  3. Subtle 3ms half-cosine fade-in/out to eliminate segment boundary clicks
  */
 function wrapPcm16LeToWavBlob(pcmBytes: Uint8Array, sampleRate: number = 24000): Blob {
   const evenLen = pcmBytes.byteLength - (pcmBytes.byteLength % 2);
+  const totalSamples = evenLen / 2;
   const buffer = new ArrayBuffer(44 + evenLen);
   const view = new DataView(buffer);
 
@@ -129,19 +134,53 @@ function wrapPcm16LeToWavBlob(pcmBytes: Uint8Array, sampleRate: number = 24000):
   writeStr(36, 'data');
   view.setUint32(40, evenLen, true);
 
-  const dest = new Uint8Array(buffer, 44, evenLen);
-  dest.set(pcmBytes.subarray(0, evenLen));
+  // Pass 1: Read 16-bit LE samples & measure active-speech RMS (ignoring quiet pauses < -40 dBFS)
+  const srcView = new DataView(pcmBytes.buffer, pcmBytes.byteOffset, evenLen);
+  let activeSumSq = 0;
+  let activeCount = 0;
+  let maxAbs = 0;
+  for (let i = 0; i < totalSamples; i++) {
+    const s = srcView.getInt16(i * 2, true) / 32768;
+    const a = Math.abs(s);
+    if (a > maxAbs) maxAbs = a;
+    if (a > 0.012) {
+      activeSumSq += s * s;
+      activeCount += 1;
+    }
+  }
 
-  // Subtle 3ms half-cosine fade-in & fade-out to eliminate boundary clicks
-  const totalSamples = evenLen / 2;
+  // Target crisp, loud mobile-friendly broadcast speech (~ -12 dBFS active RMS), capped at +12.5 dB
+  let gain = 1.0;
+  if (activeCount > 120 && maxAbs > 0.015) {
+    const activeRms = Math.sqrt(activeSumSq / activeCount);
+    const targetRms = 0.25;
+    gain = Math.min(4.2, Math.max(1.15, targetRms / Math.max(0.02, activeRms)));
+  } else if (maxAbs > 0.015 && maxAbs < 0.7) {
+    gain = Math.min(3.0, 0.85 / maxAbs);
+  }
+
+  // Pass 2: Apply loudness gain + smooth soft-knee tanh ceiling limiter + 3ms click-free fades
   const fadeSamples = Math.min(Math.floor(totalSamples / 4), Math.round(sampleRate * 0.003));
-  for (let i = 0; i < fadeSamples; i++) {
-    const gain = 0.5 * (1 - Math.cos((Math.PI * i) / fadeSamples));
-    const headOff = 44 + i * 2;
-    view.setInt16(headOff, Math.round(view.getInt16(headOff, true) * gain), true);
-    const tailIdx = totalSamples - 1 - i;
-    const tailOff = 44 + tailIdx * 2;
-    view.setInt16(tailOff, Math.round(view.getInt16(tailOff, true) * gain), true);
+  const knee = 0.85;
+  const headroom = 0.12; // max asymptotic ceiling = 0.85 + 0.12 = 0.97 (-0.26 dBFS)
+
+  for (let i = 0; i < totalSamples; i++) {
+    let x = (srcView.getInt16(i * 2, true) / 32768) * gain;
+    const ax = Math.abs(x);
+    if (ax > knee) {
+      const sign = x < 0 ? -1 : 1;
+      x = sign * (knee + headroom * Math.tanh((ax - knee) / headroom));
+    }
+
+    if (i < fadeSamples) {
+      x *= 0.5 * (1 - Math.cos((Math.PI * i) / fadeSamples));
+    } else if (i >= totalSamples - fadeSamples) {
+      const distFromEnd = totalSamples - 1 - i;
+      x *= 0.5 * (1 - Math.cos((Math.PI * distFromEnd) / fadeSamples));
+    }
+
+    const intVal = Math.max(-32768, Math.min(32767, Math.round(x * 32767)));
+    view.setInt16(44 + i * 2, intVal, true);
   }
 
   return new Blob([buffer], { type: 'audio/wav' });
@@ -153,13 +192,54 @@ function decodeGeminiAudioPayload(base64Data: string, mimeTypeRaw?: string): Blo
   if (bytes.byteLength < 64) return null;
 
   const mime = (mimeTypeRaw || 'audio/L16;rate=24000').toLowerCase();
+  const isRiffWave =
+    bytes.byteLength > 44 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x41 &&
+    bytes[10] === 0x56 &&
+    bytes[11] === 0x45; // "RIFF....WAVE"
+
+  if (isRiffWave) {
+    // If standard 16-bit mono PCM WAV, normalize its PCM payload for loud, clear mobile speaker playback
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let audioFmt = 0;
+    let numChannels = 0;
+    let wavSampleRate = 24000;
+    let bitsPerSample = 0;
+    let dataOffset = -1;
+    let dataSize = 0;
+    let off = 12;
+    while (off + 8 <= bytes.byteLength) {
+      const chunkId =
+        String.fromCharCode(bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]);
+      const chunkSize = dv.getUint32(off + 4, true);
+      if (chunkId === 'fmt ' && off + 24 <= bytes.byteLength) {
+        audioFmt = dv.getUint16(off + 8, true);
+        numChannels = dv.getUint16(off + 10, true);
+        wavSampleRate = dv.getUint32(off + 12, true) || 24000;
+        bitsPerSample = dv.getUint16(off + 22, true);
+      } else if (chunkId === 'data') {
+        dataOffset = off + 8;
+        dataSize = Math.min(chunkSize, bytes.byteLength - dataOffset);
+        break;
+      }
+      off += 8 + chunkSize + (chunkSize % 2);
+    }
+    if (audioFmt === 1 && numChannels === 1 && bitsPerSample === 16 && dataOffset > 0 && dataSize >= 64) {
+      return wrapPcm16LeToWavBlob(bytes.subarray(dataOffset, dataOffset + dataSize), wavSampleRate);
+    }
+    return new Blob([bytes as unknown as BlobPart], { type: 'audio/wav' });
+  }
+
   const isAlreadyContainerized =
-    mime.includes('wav') ||
     mime.includes('mpeg') ||
     mime.includes('mp3') ||
     mime.includes('ogg') ||
-    mime.includes('webm') ||
-    (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46); // "RIFF"
+    mime.includes('webm');
 
   if (isAlreadyContainerized) {
     const cleanType = mime.split(';')[0] || 'audio/wav';

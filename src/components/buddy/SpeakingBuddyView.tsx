@@ -502,7 +502,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
     audioLevelRef.current = 0;
   };
 
-  const stopAllAudioAndCapture = (releaseWarmMic: boolean = false) => {
+  const stopAllAudioAndCapture = (releaseWarmMic: boolean = isMobileBrowser()) => {
     if (activeTtsQueueRef.current) {
       try { activeTtsQueueRef.current.cancel(); } catch {}
       activeTtsQueueRef.current = null;
@@ -517,6 +517,10 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
   };
 
   const speakBuddyMessage = (text: string, autoResumeAfter: boolean) => {
+    if (isMobileBrowser()) {
+      // Ensure Android/iOS releases voice-call mic focus so playback uses full Media Loudspeaker!
+      cleanupMediaCapture(true);
+    }
     if (!voiceOutputEnabledRef.current) {
       setOrbState('idle');
       setLifecyclePhase('PHASE_07_SAVED');
@@ -1059,11 +1063,13 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
             continuousModeRef.current &&
             activeSessionRef.current?.id === packet.sessionId
           ) {
+            // Wait slightly longer on mobile so loudspeaker room echo dissipates before mic re-opens!
+            const resumeDelayMs = isMobileBrowser() ? 580 : 320;
             setTimeout(() => {
-              if (!isListeningRef.current) {
+              if (!isListeningRef.current && !isBuddySpeakingRef.current) {
                 void startListeningTurn();
               }
-            }, 320);
+            }, resumeDelayMs);
           } else {
             setOrbState('idle');
           }
@@ -1352,15 +1358,21 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
     speculativeSttPromiseRef.current = null;
     speculativeSttAbortRef.current = null;
 
-    // Stop SpeechRecognition gracefully and ALWAYS await `onend` (up to 360ms when flushing interim
-    // words, or up to 220ms on mobile / 100ms on desktop) so iOS `AVAudioSession` & Android
-    // `SpeechRecognizer` release audio focus BEFORE Text-to-Speech begins speaking!
+    // Stop SpeechRecognition gracefully and ALWAYS release OS audio focus BEFORE TTS begins
+    // (on Android/iOS, leaving SpeechRecognizer active locks speaker output into quiet call/earpiece mode!).
     if (recognitionRef.current) {
       const rec = recognitionRef.current;
       recognitionRef.current = null;
+      const mobileDevice = isMobileBrowser();
       const needsFinalFlush =
         reason === 'manual' || interimBufferRef.current.trim().length > 0;
-      const maxStopWaitMs = needsFinalFlush ? 200 : isMobileBrowser() ? 110 : 40;
+      const maxStopWaitMs = mobileDevice
+        ? needsFinalFlush
+          ? 300
+          : 240
+        : needsFinalFlush
+        ? 180
+        : 40;
 
       if (!needsFinalFlush) {
         try {
@@ -1370,10 +1382,16 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
 
       await new Promise<void>((resolve) => {
         let settled = false;
-        const finishFlush = () => {
+        const finishFlush = (timedOut: boolean = false) => {
           if (settled) return;
           settled = true;
           clearTimeout(flushGuard);
+          if (timedOut) {
+            // Force immediate OS mic/call-mode release if graceful stop() didn't complete in time
+            try {
+              rec.abort();
+            } catch {}
+          }
           try {
             rec.onresult = null;
             rec.onerror = null;
@@ -1381,13 +1399,13 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
           } catch {}
           resolve();
         };
-        const flushGuard = setTimeout(finishFlush, maxStopWaitMs);
-        rec.onend = finishFlush;
-        rec.onerror = finishFlush;
+        const flushGuard = setTimeout(() => finishFlush(true), maxStopWaitMs);
+        rec.onend = () => finishFlush(false);
+        rec.onerror = () => finishFlush(false);
         try {
           rec.stop();
         } catch {
-          finishFlush();
+          finishFlush(true);
         }
       });
     }
