@@ -7,7 +7,8 @@ import {
   ChevronLeft, 
   ChevronRight, 
   X,
-  Target
+  Target,
+  Key
 } from 'lucide-react';
 import { UserProgress } from '../types';
 import { AppTab, NAV_CATEGORIES } from '../data/navigation';
@@ -23,6 +24,8 @@ interface SidebarProps {
   showSinhala: boolean;
   setShowSinhala: (val: boolean | ((prev: boolean) => boolean)) => void;
   onOpenVoiceSettings: () => void;
+  onOpenApiSettings: () => void;
+  hasApiKey: boolean;
   onOpenSearch: () => void;
   userProgress?: UserProgress;
 }
@@ -37,6 +40,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   showSinhala,
   setShowSinhala,
   onOpenVoiceSettings,
+  onOpenApiSettings,
+  hasApiKey,
   onOpenSearch,
   userProgress,
 }) => {
@@ -256,6 +261,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {!isCollapsed && (
             <span className="text-[10px] text-indigo-600 font-bold bg-indigo-50 px-1.5 py-0.5 rounded">
               🇬🇧 HD
+            </span>
+          )}
+        </button>
+
+        {/* Gemini API Key Settings */}
+        <button
+          type="button"
+          onClick={() => {
+            if (isMobileOpen) setIsMobileOpen(false);
+            onOpenApiSettings();
+          }}
+          className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+            hasApiKey
+              ? 'bg-emerald-50/70 text-emerald-900 border-emerald-200 hover:bg-emerald-100/70'
+              : 'bg-amber-50/80 text-amber-900 border-amber-200 hover:bg-amber-100/80'
+          } ${isCollapsed ? 'justify-center px-2' : 'justify-between'}`}
+          title={hasApiKey ? 'Change or test your Gemini API Key' : 'Add your Gemini API Key'}
+        >
+          <div className="flex items-center gap-2">
+            <Key className={`w-4 h-4 shrink-0 ${hasApiKey ? 'text-emerald-600' : 'text-amber-600'}`} />
+            {!isCollapsed && <span>Gemini API Key</span>}
+          </div>
+          {!isCollapsed && (
+            <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+              hasApiKey ? 'bg-emerald-600 text-white' : 'bg-amber-500 text-white'
+            }`}>
+              {hasApiKey ? 'Change' : 'Add'}
             </span>
           )}
         </button>

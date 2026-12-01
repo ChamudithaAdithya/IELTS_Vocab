@@ -5,7 +5,8 @@ import {
   Volume2,
   Languages,
   Target,
-  Sparkles
+  Sparkles,
+  Key
 } from 'lucide-react';
 import { AppTab, NAV_CATEGORIES } from '../data/navigation';
 
@@ -16,6 +17,8 @@ interface TopBarProps {
   showSinhala: boolean;
   setShowSinhala: (val: boolean | ((prev: boolean) => boolean)) => void;
   onOpenVoiceSettings: () => void;
+  onOpenApiSettings: () => void;
+  hasApiKey: boolean;
   onOpenSearch: () => void;
 }
 
@@ -26,6 +29,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   showSinhala,
   setShowSinhala,
   onOpenVoiceSettings,
+  onOpenApiSettings,
+  hasApiKey,
   onOpenSearch,
 }) => {
   // Find current tab details
@@ -139,6 +144,21 @@ export const TopBar: React.FC<TopBarProps> = ({
             >
               <Volume2 className="w-3.5 h-3.5 text-indigo-600" />
               <span className="hidden sm:inline">Voice</span>
+            </button>
+
+            {/* Gemini API Key Settings Launcher */}
+            <button
+              type="button"
+              onClick={onOpenApiSettings}
+              className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border transition-colors flex items-center gap-1.5 cursor-pointer ${
+                hasApiKey
+                  ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'
+                  : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300'
+              }`}
+              title={hasApiKey ? 'Change or test your Gemini API Key' : 'Add your Gemini API Key'}
+            >
+              <Key className={`w-3.5 h-3.5 ${hasApiKey ? 'text-emerald-600' : 'text-amber-600'}`} />
+              <span>{hasApiKey ? 'API Key ✓' : 'Add API Key'}</span>
             </button>
 
             {/* Target Band Pill */}

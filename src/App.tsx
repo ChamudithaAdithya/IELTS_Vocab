@@ -3,7 +3,8 @@ import { Sidebar, AppTab } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { SearchModal } from './components/SearchModal';
 import { VoiceSettingsModal } from './components/VoiceSettingsModal';
-import { loadTutorState } from './utils/tutorEngine';
+import { ApiSettingsModal } from './components/tutor/ApiSettingsModal';
+import { loadApiKey, loadTutorState } from './utils/tutorEngine';
 import { loadProgress, saveProgress } from './utils/storage';
 import { LESSONS } from './data/lessons';
 import { UserProgress } from './types';
@@ -151,6 +152,8 @@ function MainApp() {
   const [currentTab, setCurrentTab] = useState<AppTab>(getInitialTab);
   const [showSinhala, setShowSinhala] = useState<boolean>(true);
   const [isVoiceSettingsOpen, setIsVoiceSettingsOpen] = useState<boolean>(false);
+  const [isApiSettingsOpen, setIsApiSettingsOpen] = useState<boolean>(false);
+  const [hasApiKey, setHasApiKey] = useState<boolean>(() => Boolean(loadApiKey()));
   const [isSearchOpen, setIsSearchOpen] = useState<boolean>(false);
   const [isCollapsed, setIsCollapsed] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
@@ -257,6 +260,17 @@ function MainApp() {
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
+  // Keep global API key badge synced across tabs and views
+  useEffect(() => {
+    const syncApiKey = () => setHasApiKey(Boolean(loadApiKey()));
+    window.addEventListener('ielts-api-key-updated', syncApiKey);
+    window.addEventListener('storage', syncApiKey);
+    return () => {
+      window.removeEventListener('ielts-api-key-updated', syncApiKey);
+      window.removeEventListener('storage', syncApiKey);
+    };
+  }, []);
+
   const handleScrollToTop = () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -351,6 +365,8 @@ function MainApp() {
           showSinhala={showSinhala}
           setShowSinhala={setShowSinhala}
           onOpenVoiceSettings={() => setIsVoiceSettingsOpen(true)}
+          onOpenApiSettings={() => setIsApiSettingsOpen(true)}
+          hasApiKey={hasApiKey}
           onOpenSearch={() => setIsSearchOpen(true)}
           userProgress={userProgress}
         />
@@ -367,6 +383,8 @@ function MainApp() {
             showSinhala={showSinhala}
             setShowSinhala={setShowSinhala}
             onOpenVoiceSettings={() => setIsVoiceSettingsOpen(true)}
+            onOpenApiSettings={() => setIsApiSettingsOpen(true)}
+            hasApiKey={hasApiKey}
             onOpenSearch={() => setIsSearchOpen(true)}
           />
         )}
@@ -552,6 +570,18 @@ function MainApp() {
         isOpen={isVoiceSettingsOpen}
         onClose={() => setIsVoiceSettingsOpen(false)}
         showSinhala={showSinhala}
+      />
+
+      {/* Global Gemini API Key Settings Modal */}
+      <ApiSettingsModal
+        isOpen={isApiSettingsOpen}
+        onClose={() => {
+          setIsApiSettingsOpen(false);
+          setHasApiKey(Boolean(loadApiKey()));
+        }}
+        onKeyUpdated={(newKey) => {
+          setHasApiKey(Boolean(newKey.trim()));
+        }}
       />
 
       {/* Floating Bring to Top Button with Arrow */}

@@ -102,19 +102,24 @@ export const BuddyOrbSanctuaryColumn: React.FC<BuddyOrbSanctuaryColumnProps> = (
             {currentPersonalityCfg.emoji} {currentPersonalityCfg.label} · {currentModeCfg.label}
           </span>
           {apiKey ? (
-            <span className="px-2 py-0.5 rounded-full bg-emerald-50/90 border border-emerald-200 text-emerald-700 text-[10px] font-bold flex items-center gap-1">
+            <button
+              type="button"
+              onClick={onOpenApiModal}
+              className="px-2.5 py-0.5 rounded-full bg-emerald-50/90 hover:bg-emerald-100 border border-emerald-200 text-emerald-700 text-[10px] font-bold transition-colors cursor-pointer flex items-center gap-1"
+              title="Click to change or test your Gemini API key"
+            >
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-              <span>AI Live</span>
-            </span>
+              <span>AI Live · Change Key</span>
+            </button>
           ) : (
             <button
               type="button"
               onClick={onOpenApiModal}
-              className="px-2.5 py-0.5 rounded-full bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-[10px] font-bold transition-colors cursor-pointer flex items-center gap-1"
-              title="Connect a Gemini API key for deep AI chat"
+              className="px-2.5 py-0.5 rounded-full bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-800 text-[10px] font-bold transition-colors cursor-pointer flex items-center gap-1"
+              title="Connect a Gemini API key for AI chat & Gemini TTS"
             >
               <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-              <span>Connect AI</span>
+              <span>Add API Key</span>
             </button>
           )}
         </div>

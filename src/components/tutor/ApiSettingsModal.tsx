@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Key, 
   Settings, 
@@ -44,6 +44,17 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
   const [savedSuccess, setSavedSuccess] = useState<boolean>(false);
   const [testStatus, setTestStatus] = useState<'idle' | 'testing' | 'success' | 'error'>('idle');
   const [testMessage, setTestMessage] = useState<string>('');
+
+  // Keep form synced with latest stored key/model whenever modal opens
+  useEffect(() => {
+    if (isOpen) {
+      setApiKey(loadApiKey());
+      setModel(loadModel());
+      setSavedSuccess(false);
+      setTestStatus('idle');
+      setTestMessage('');
+    }
+  }, [isOpen]);
 
   const handleTestConnection = async () => {
     if (!apiKey.trim()) {
@@ -155,9 +166,14 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
   if (!isOpen) return null;
 
   const handleSave = () => {
-    saveApiKey(apiKey.trim());
-    saveModel(model.trim() || DEFAULT_GEMINI_MODEL);
-    onKeyUpdated?.(apiKey.trim(), model.trim() || DEFAULT_GEMINI_MODEL);
+    const trimmedKey = apiKey.trim();
+    const resolvedModel = model.trim() || DEFAULT_GEMINI_MODEL;
+    saveApiKey(trimmedKey);
+    saveModel(resolvedModel);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('ielts-api-key-updated'));
+    }
+    onKeyUpdated?.(trimmedKey, resolvedModel);
     setSavedSuccess(true);
     setTimeout(() => {
       setSavedSuccess(false);
@@ -168,6 +184,9 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
   const handleClear = () => {
     setApiKey('');
     saveApiKey('');
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('ielts-api-key-updated'));
+    }
     onKeyUpdated?.('', model);
   };
 

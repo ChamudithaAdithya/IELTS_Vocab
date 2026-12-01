@@ -2317,6 +2317,8 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
             setSystemModalInitialTab('orb');
             setIsSystemModalOpen(true);
           }}
+          hasApiKey={Boolean(apiKey)}
+          onOpenApiModal={() => setIsApiModalOpen(true)}
           isAudioSettingsOpen={isAudioSettingsOpen}
           onToggleAudioSettings={() => setIsAudioSettingsOpen(prev => !prev)}
           engineLabel={engineLabel}
@@ -2623,7 +2625,6 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
         onKeyUpdated={(newKey, newModel) => {
           setApiKey(newKey);
           setSelectedModel(newModel);
-          setIsApiModalOpen(false);
         }}
       />
     </div>

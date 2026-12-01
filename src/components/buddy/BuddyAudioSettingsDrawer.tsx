@@ -1,5 +1,5 @@
 import React from 'react';
-import { Radio, RefreshCw, Sparkles, Volume2, X } from 'lucide-react';
+import { Key, Radio, RefreshCw, Sparkles, Volume2, X } from 'lucide-react';
 import type { BuddySpeechEngine } from '../../types/speakingBuddy';
 import {
   GEMINI_TTS_PRIMARY_MODEL,
@@ -129,9 +129,14 @@ export const BuddyAudioSettingsDrawer: React.FC<BuddyAudioSettingsDrawerProps> =
           <button
             type="button"
             onClick={onOpenApiModal}
-            className="py-2 px-3 rounded-xl bg-amber-50 hover:bg-amber-100/80 text-amber-800 text-xs font-semibold border border-amber-200 cursor-pointer"
+            className={`py-2 px-3 rounded-xl text-xs font-bold border transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+              apiKey
+                ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'
+                : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300'
+            }`}
           >
-            {apiKey ? 'API Ready' : 'API Key'}
+            <Key className="w-3.5 h-3.5" />
+            <span>{apiKey ? 'Change API Key' : 'Add API Key'}</span>
           </button>
         </div>
       </div>
@@ -144,15 +149,18 @@ export const BuddyAudioSettingsDrawer: React.FC<BuddyAudioSettingsDrawerProps> =
               <span className="text-[11px] font-bold uppercase tracking-wider text-blue-700">
                 Gemini Natural AI Voice · <code className="font-mono normal-case">{GEMINI_TTS_PRIMARY_MODEL}</code> (Kokoro Disabled)
               </span>
-              <span
-                className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+              <button
+                type="button"
+                onClick={onOpenApiModal}
+                className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border transition-colors cursor-pointer ${
                   apiKey
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                    : 'bg-amber-50 text-amber-800 border-amber-200'
+                    ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
+                    : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300'
                 }`}
+                title="Click to add or change your Gemini API key"
               >
-                {apiKey ? '✓ Gemini TTS Ready' : 'Connect API Key Required'}
-              </span>
+                {apiKey ? '✓ Gemini TTS Ready · Change Key' : 'Add API Key Required'}
+              </button>
             </div>
 
             <select

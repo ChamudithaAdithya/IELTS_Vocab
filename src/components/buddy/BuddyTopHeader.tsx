@@ -5,6 +5,7 @@ import {
   FlaskConical,
   Gauge,
   History,
+  Key,
   Maximize2,
   Minimize2,
   Plus,
@@ -36,6 +37,8 @@ export interface BuddyTopHeaderProps {
   latestPerf: BuddyTurnPerfRecord | null;
   onOpenPerfModal: () => void;
   onOpenOrbLabModal: () => void;
+  hasApiKey: boolean;
+  onOpenApiModal: () => void;
   isAudioSettingsOpen: boolean;
   onToggleAudioSettings: () => void;
   engineLabel: string;
@@ -59,6 +62,8 @@ export const BuddyTopHeader: React.FC<BuddyTopHeaderProps> = ({
   latestPerf,
   onOpenPerfModal,
   onOpenOrbLabModal,
+  hasApiKey,
+  onOpenApiModal,
   isAudioSettingsOpen,
   onToggleAudioSettings,
   engineLabel,
@@ -211,6 +216,20 @@ export const BuddyTopHeader: React.FC<BuddyTopHeaderProps> = ({
         >
           <FlaskConical className="w-3.5 h-3.5 text-purple-600" />
           <span className="hidden lg:inline">Orb Lab &amp; QA</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenApiModal}
+          className={`px-2.5 py-1.5 rounded-full border text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+            hasApiKey
+              ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-800'
+              : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-800'
+          }`}
+          title={hasApiKey ? 'Change or test Gemini API Key' : 'Add your Gemini API Key'}
+        >
+          <Key className={`w-3.5 h-3.5 ${hasApiKey ? 'text-emerald-600' : 'text-amber-600'}`} />
+          <span>{hasApiKey ? 'API Key ✓' : 'Add API Key'}</span>
         </button>
 
         <button
