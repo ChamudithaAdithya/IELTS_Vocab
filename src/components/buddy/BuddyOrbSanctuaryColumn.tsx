@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   AlertTriangle,
   Keyboard,
@@ -59,6 +59,7 @@ export interface BuddyOrbSanctuaryColumnProps {
   onToggleVoiceOutput: () => void;
   onPauseSession: () => void;
   onFocusKeyboardInput: () => void;
+  mobileVisible?: boolean;
 }
 
 export const BuddyOrbSanctuaryColumn: React.FC<BuddyOrbSanctuaryColumnProps> = ({
@@ -93,14 +94,39 @@ export const BuddyOrbSanctuaryColumn: React.FC<BuddyOrbSanctuaryColumnProps> = (
   voiceOutputEnabled,
   onToggleVoiceOutput,
   onPauseSession,
-  onFocusKeyboardInput
+  onFocusKeyboardInput,
+  mobileVisible = true
 }) => {
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280
+  );
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onResize, { passive: true });
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const responsiveOrbSize =
+    viewportWidth < 390
+      ? 162
+      : viewportWidth < 640
+      ? 188
+      : viewportWidth < 1024
+      ? 214
+      : isFullscreen
+      ? 264
+      : 240;
+
   const voiceBadgeText = `Gemini TTS · ${
     GEMINI_TTS_VOICES.find(v => v.id === buddyVoiceConfig.geminiVoice)?.label || 'Aoede'
   }`;
 
   return (
-    <section className="lg:col-span-4 xl:col-span-3 bg-gradient-to-b from-white/82 via-[#f4f7ff]/82 to-[#f4efff]/82 backdrop-blur-xl rounded-3xl border border-white/85 ring-1 ring-indigo-200/45 shadow-[0_10px_32px_rgba(59,130,246,0.08)] p-4 flex flex-col justify-between gap-2.5 lg:h-full lg:min-h-0 lg:overflow-hidden">
+    <section
+      className={`${
+        mobileVisible ? 'flex' : 'hidden lg:flex'
+      } lg:col-span-4 xl:col-span-3 bg-gradient-to-b from-white/82 via-[#f4f7ff]/82 to-[#f4efff]/82 backdrop-blur-xl rounded-2xl sm:rounded-3xl border border-white/85 ring-1 ring-indigo-200/45 shadow-[0_10px_32px_rgba(59,130,246,0.08)] p-3 sm:p-4 flex-col justify-between gap-2 sm:gap-2.5 flex-1 h-full min-h-0 overflow-y-auto lg:overflow-hidden`}
+    >
       {/* Friendly AI Presence Header & Voice Pills */}
       <div className="shrink-0 flex flex-col items-center gap-1.5 text-center">
         <div className="flex items-center gap-1.5 flex-wrap justify-center">
@@ -203,7 +229,7 @@ export const BuddyOrbSanctuaryColumn: React.FC<BuddyOrbSanctuaryColumnProps> = (
             state={orbState}
             audioLevelRef={audioLevelRef}
             onClick={onOrbOrMicClick}
-            size={isFullscreen ? 264 : 240}
+            size={responsiveOrbSize}
           />
         </div>
 
@@ -303,12 +329,12 @@ export const BuddyOrbSanctuaryColumn: React.FC<BuddyOrbSanctuaryColumnProps> = (
       </div>
 
       {/* Primary Hero Voice Microphone Action Dock */}
-      <div className="shrink-0 pt-2.5 border-t border-indigo-100/80">
-        <div className="flex items-center justify-center gap-2.5">
+      <div className="shrink-0 pt-2 sm:pt-2.5 pb-[env(safe-area-inset-bottom)] border-t border-indigo-100/80">
+        <div className="flex items-center justify-center gap-2 sm:gap-2.5">
           <button
             type="button"
             onClick={onToggleVoiceOutput}
-            className={`w-10 h-10 rounded-full flex items-center justify-center border transition-all cursor-pointer shadow-2xs ${
+            className={`w-10 h-10 rounded-full flex items-center justify-center border transition-all cursor-pointer shadow-2xs shrink-0 ${
               voiceOutputEnabled
                 ? 'bg-white/90 hover:bg-blue-50 border-indigo-100 text-slate-700'
                 : 'bg-red-50 border-red-200 text-red-600'
@@ -325,7 +351,7 @@ export const BuddyOrbSanctuaryColumn: React.FC<BuddyOrbSanctuaryColumnProps> = (
           <button
             type="button"
             onClick={onOrbOrMicClick}
-            className={`relative h-12 px-7 rounded-full text-sm font-bold transition-all flex items-center gap-2.5 cursor-pointer ${
+            className={`relative h-11 sm:h-12 px-5 sm:px-7 rounded-full text-xs sm:text-sm font-bold transition-all flex items-center gap-2 sm:gap-2.5 cursor-pointer ${
               isListening
                 ? 'bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-600 hover:to-rose-700 text-white shadow-[0_8px_24px_rgba(239,68,68,0.32)] ring-4 ring-red-500/20'
                 : isBuddySpeaking

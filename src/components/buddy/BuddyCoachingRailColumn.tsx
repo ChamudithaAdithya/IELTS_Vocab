@@ -51,6 +51,7 @@ export interface BuddyCoachingRailColumnProps {
   onClearAllMemories: () => void;
   onRemoveGrammarNote: (id: string) => void;
   onResetAnalytics: () => void;
+  mobileVisible?: boolean;
 }
 
 export const BuddyCoachingRailColumn: React.FC<BuddyCoachingRailColumnProps> = ({
@@ -87,7 +88,8 @@ export const BuddyCoachingRailColumn: React.FC<BuddyCoachingRailColumnProps> = (
   onDeleteMemoryItem,
   onClearAllMemories,
   onRemoveGrammarNote,
-  onResetAnalytics
+  onResetAnalytics,
+  mobileVisible = true
 }) => {
   const focusedTurn =
     analyzedUserTurns.find(t => t.id === focusedFeedbackId) ||
@@ -98,9 +100,13 @@ export const BuddyCoachingRailColumn: React.FC<BuddyCoachingRailColumnProps> = (
     .filter(t => t.id !== focusedTurn?.id);
 
   return (
-    <aside className="lg:col-span-4 xl:col-span-4 bg-white/80 backdrop-blur-xl rounded-3xl border border-white/85 ring-1 ring-purple-200/40 shadow-[0_10px_32px_rgba(124,58,237,0.06)] flex flex-col h-[520px] lg:h-full lg:min-h-0 overflow-hidden">
+    <aside
+      className={`${
+        mobileVisible ? 'flex' : 'hidden lg:flex'
+      } lg:col-span-4 xl:col-span-4 bg-white/80 backdrop-blur-xl rounded-2xl sm:rounded-3xl border border-white/85 ring-1 ring-purple-200/40 shadow-[0_10px_32px_rgba(124,58,237,0.06)] flex-col flex-1 h-full min-h-0 overflow-hidden`}
+    >
       {/* Segmented SaaS Rail Header: Live Feedback | Progress & Hub */}
-      <div className="shrink-0 px-4 py-3 border-b border-indigo-100/70 bg-gradient-to-r from-white/75 via-purple-50/35 to-blue-50/35 flex items-center justify-between gap-2">
+      <div className="shrink-0 px-3 sm:px-4 py-2.5 sm:py-3 border-b border-indigo-100/70 bg-gradient-to-r from-white/75 via-purple-50/35 to-blue-50/35 flex items-center justify-between gap-2">
         <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 border border-slate-200/70">
           <button
             type="button"

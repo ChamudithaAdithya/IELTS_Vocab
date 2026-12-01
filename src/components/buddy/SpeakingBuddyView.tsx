@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { MessageSquare, Mic, Sparkles } from 'lucide-react';
 import type {
   BuddyLearningAnalytics,
   BuddyLifecyclePhase,
@@ -169,6 +170,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
     activeSession?.intensity || 'gentle'
   );
   const [rightTab, setRightTab] = useState<'feedback' | 'hub'>('feedback');
+  const [mobileTab, setMobileTab] = useState<'speak' | 'chat' | 'feedback'>('speak');
   const [selectedFeedbackMsgId, setSelectedFeedbackMsgId] = useState<string | null>(null);
   const [continuousMode, setContinuousMode] = useState<boolean>(true);
   const [voiceOutputEnabled, setVoiceOutputEnabled] = useState<boolean>(true);
@@ -2281,7 +2283,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
   return (
     <div
       ref={pageContainerRef}
-      className="relative w-full min-h-screen lg:h-dvh lg:max-h-dvh lg:overflow-hidden overflow-x-hidden bg-[#EEF3FD] text-slate-900 font-sans flex flex-col"
+      className="relative w-full h-dvh max-h-dvh overflow-hidden bg-[#EEF3FD] text-slate-900 font-sans flex flex-col"
       style={{
         backgroundImage: `
           radial-gradient(circle at 12% 16%, rgba(59, 130, 246, 0.14) 0%, transparent 42%),
@@ -2294,8 +2296,8 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
         backgroundSize: '100% 100%, 100% 100%, 100% 100%, 100% 100%, 32px 32px, 32px 32px'
       }}
     >
-      {/* Unified Glassmorphism Three-Column Sanctuary (Viewport-Locked on Desktop) */}
-      <div className="relative flex-1 flex flex-col min-h-0 w-full lg:overflow-hidden">
+      {/* Unified Glassmorphism Three-Column Sanctuary (Desktop) / Native App Tabbed Workspace (Mobile & Tablet) */}
+      <div className="relative flex-1 flex flex-col min-h-0 w-full overflow-hidden">
         {/* 1. Frosted Glass Top Header */}
         <BuddyTopHeader
           hasBack={Boolean(onBack)}
@@ -2403,8 +2405,85 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
           }
 
           return (
-            <div className="relative z-10 flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)] gap-4 p-3 sm:p-4 max-w-[1680px] w-full mx-auto lg:overflow-hidden">
+            <div className="relative z-10 flex-1 min-h-0 flex flex-col w-full max-w-[1680px] mx-auto overflow-hidden">
+              {/* Mobile & Tablet (< lg) Segmented Workspace Tab Bar */}
+              <div className="lg:hidden shrink-0 px-2.5 pt-2 pb-0.5">
+                <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-white/85 backdrop-blur-md border border-indigo-100/90 shadow-2xs">
+                  <button
+                    type="button"
+                    onClick={() => setMobileTab('speak')}
+                    className={`py-2 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      mobileTab === 'speak'
+                        ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Mic className="w-3.5 h-3.5 shrink-0" />
+                    <span>Speak</span>
+                    {(isListening || isBuddySpeaking) && (
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full animate-pulse ${
+                          mobileTab === 'speak'
+                            ? 'bg-amber-300'
+                            : isListening
+                            ? 'bg-sky-500'
+                            : 'bg-purple-500'
+                        }`}
+                      />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setMobileTab('chat')}
+                    className={`py-2 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      mobileTab === 'chat'
+                        ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                    <span>Chat</span>
+                    <span
+                      className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full ${
+                        mobileTab === 'chat'
+                          ? 'bg-white/20 text-white'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {activeSession?.messages.length || 0}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setMobileTab('feedback')}
+                    className={`py-2 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      mobileTab === 'feedback'
+                        ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    <span>Feedback</span>
+                    {totalFindings > 0 && (
+                      <span
+                        className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full ${
+                          mobileTab === 'feedback'
+                            ? 'bg-white/20 text-white'
+                            : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {totalFindings}
+                      </span>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)] gap-3 lg:gap-4 p-2.5 sm:p-4 w-full overflow-hidden">
               <BuddyOrbSanctuaryColumn
+                mobileVisible={mobileTab === 'speak'}
                 currentPersonalityCfg={currentPersonalityCfg}
                 currentModeCfg={currentModeCfg}
                 apiKey={apiKey}
@@ -2416,7 +2495,10 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
                 speechEngine={speechEngine}
                 engineLabel={engineLabel}
                 buddyMemory={buddyMemory}
-                onOpenHubTab={() => setRightTab('hub')}
+                onOpenHubTab={() => {
+                  setRightTab('hub');
+                  setMobileTab('feedback');
+                }}
                 orbState={orbState}
                 currentOrbDesc={currentOrbDesc}
                 audioLevelRef={audioLevelRef}
@@ -2454,11 +2536,13 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
                   setLifecyclePhase('PHASE_01_IDLE');
                 }}
                 onFocusKeyboardInput={() => {
-                  setTimeout(() => typedInputRef.current?.focus(), 40);
+                  setMobileTab('chat');
+                  setTimeout(() => typedInputRef.current?.focus(), 60);
                 }}
               />
 
               <BuddyChatStreamColumn
+                mobileVisible={mobileTab === 'chat'}
                 activeSession={activeSession}
                 chatScrollRef={chatScrollRef}
                 chatEndRef={chatEndRef}
@@ -2480,6 +2564,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
                 onSelectFeedbackMsg={(msgId) => {
                   setSelectedFeedbackMsgId(msgId);
                   setRightTab('feedback');
+                  setMobileTab('feedback');
                 }}
                 showRawForMsgId={showRawForMsgId}
                 onToggleShowRaw={(msgId) =>
@@ -2495,9 +2580,11 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
                 typedInput={typedInput}
                 onChangeTypedInput={setTypedInput}
                 onSendTyped={handleSendTyped}
+                onToggleMicFromChat={handleOrbOrMicClick}
               />
 
               <BuddyCoachingRailColumn
+                mobileVisible={mobileTab === 'feedback'}
                 rightTab={rightTab}
                 onChangeRightTab={setRightTab}
                 totalFindings={totalFindings}
@@ -2514,6 +2601,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
                 onRequestEditTurn={(msgId, currentText) => {
                   setEditingMsgId(msgId);
                   setEditingDraft(currentText);
+                  setMobileTab('chat');
                 }}
                 onSaveVocab={handleSaveVocabItem}
                 onTryAgainComplete={handleTryAgainComplete}
@@ -2543,6 +2631,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
                 onRemoveGrammarNote={(id) => setGrammarLibrary(removeGrammarLibraryItem(id))}
                 onResetAnalytics={() => setLearningAnalytics(resetBuddyAnalytics())}
               />
+              </div>
             </div>
           );
         })()}

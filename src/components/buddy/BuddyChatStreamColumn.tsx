@@ -3,6 +3,8 @@ import {
   ArrowUpRight,
   Check,
   Edit3,
+  Mic,
+  MicOff,
   Send,
   Sparkles,
   Volume2
@@ -40,6 +42,8 @@ export interface BuddyChatStreamColumnProps {
   typedInput: string;
   onChangeTypedInput: (val: string) => void;
   onSendTyped: (e: React.FormEvent) => void;
+  onToggleMicFromChat?: () => void;
+  mobileVisible?: boolean;
 }
 
 export const BuddyChatStreamColumn: React.FC<BuddyChatStreamColumnProps> = ({
@@ -67,7 +71,9 @@ export const BuddyChatStreamColumn: React.FC<BuddyChatStreamColumnProps> = ({
   onStartTopicChat,
   typedInput,
   onChangeTypedInput,
-  onSendTyped
+  onSendTyped,
+  onToggleMicFromChat,
+  mobileVisible = true
 }) => {
   const latestUserTurn = [...(activeSession?.messages || [])]
     .reverse()
@@ -82,12 +88,16 @@ export const BuddyChatStreamColumn: React.FC<BuddyChatStreamColumnProps> = ({
   const liveTextPreview = [liveFinalText, liveInterimText].filter(Boolean).join(' ');
 
   return (
-    <main className="lg:col-span-4 xl:col-span-5 bg-white/78 backdrop-blur-xl rounded-3xl border border-white/85 ring-1 ring-blue-200/35 shadow-[0_10px_32px_rgba(37,99,235,0.06)] flex flex-col h-[560px] lg:h-full lg:min-h-0 overflow-hidden">
+    <main
+      className={`${
+        mobileVisible ? 'flex' : 'hidden lg:flex'
+      } lg:col-span-4 xl:col-span-5 bg-white/78 backdrop-blur-xl rounded-2xl sm:rounded-3xl border border-white/85 ring-1 ring-blue-200/35 shadow-[0_10px_32px_rgba(37,99,235,0.06)] flex-col flex-1 h-full min-h-0 overflow-hidden`}
+    >
       {/* Clean Chat Column Header */}
-      <div className="shrink-0 px-5 py-3.5 border-b border-indigo-100/70 bg-gradient-to-r from-white/70 via-blue-50/40 to-purple-50/40 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <div className="shrink-0 px-3.5 sm:px-5 py-2.5 sm:py-3.5 border-b border-indigo-100/70 bg-gradient-to-r from-white/70 via-blue-50/40 to-purple-50/40 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
           <span
-            className="w-8 h-8 rounded-full shrink-0 shadow-sm ring-2 ring-white/90"
+            className="w-7 h-7 sm:w-8 sm:h-8 rounded-full shrink-0 shadow-sm ring-2 ring-white/90"
             style={{
               background:
                 'radial-gradient(circle at 35% 28%, #ffffff 0%, #38bdf8 28%, #2563eb 58%, #d946ef 100%)'
@@ -95,15 +105,15 @@ export const BuddyChatStreamColumn: React.FC<BuddyChatStreamColumnProps> = ({
             aria-hidden="true"
           />
           <div className="min-w-0">
-            <h2 className="text-sm font-bold text-slate-900 truncate">
+            <h2 className="text-xs sm:text-sm font-bold text-slate-900 truncate">
               {activeSession?.title || "Today's conversation"}
             </h2>
-            <p className="text-[11px] text-slate-500 truncate">
-              Chatting with Lingo Buddy · Grammar coaching stays cleanly on the right
+            <p className="text-[10px] sm:text-[11px] text-slate-500 truncate">
+              Chatting with Lingo Buddy · Tap feedback badges for tips
             </p>
           </div>
         </div>
-        <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-white/85 border border-indigo-100 text-indigo-700 shrink-0 shadow-2xs">
+        <span className="text-[10px] sm:text-[11px] font-semibold px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-white/85 border border-indigo-100 text-indigo-700 shrink-0 shadow-2xs">
           {activeSession?.messages.length || 0} turns
         </span>
       </div>
@@ -111,7 +121,7 @@ export const BuddyChatStreamColumn: React.FC<BuddyChatStreamColumnProps> = ({
       {/* Pure Friend Messages Stream */}
       <div
         ref={chatScrollRef}
-        className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-5 space-y-4"
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-5 py-3.5 sm:py-5 space-y-3.5 sm:space-y-4"
       >
         {activeSession?.messages.map(msg => {
           const isUser = msg.role === 'user';
@@ -409,7 +419,7 @@ export const BuddyChatStreamColumn: React.FC<BuddyChatStreamColumnProps> = ({
 
       {/* Live 3-Stage Verbatim Speech -> Final Transcript -> Grammar Analysis Strip */}
       {(isListening || orbState === 'transcribing' || latestUserTurn) && (
-        <div className="shrink-0 px-4 py-2 border-t border-slate-100 bg-slate-50/90 text-[11px]">
+        <div className="hidden sm:block shrink-0 px-4 py-2 border-t border-slate-100 bg-slate-50/90 text-[11px]">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             {/* Stage 1: Live Speech Detection */}
             <div className="rounded-xl bg-white border border-slate-200/80 px-2.5 py-1.5 min-w-0">
@@ -516,23 +526,38 @@ export const BuddyChatStreamColumn: React.FC<BuddyChatStreamColumnProps> = ({
       )}
 
       {/* Always-Ready Clean SaaS Chat Composer */}
-      <div className="shrink-0 p-3.5 border-t border-slate-100 bg-slate-50/60">
+      <div className="shrink-0 p-2.5 sm:p-3.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] sm:pb-3.5 border-t border-slate-100 bg-slate-50/60">
         <form
           onSubmit={onSendTyped}
-          className="flex items-center gap-2 bg-white border border-slate-200 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/15 rounded-2xl p-1.5 pl-4 shadow-2xs transition-all"
+          className="flex items-center gap-1.5 sm:gap-2 bg-white border border-slate-200 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/15 rounded-2xl p-1.5 pl-3 sm:pl-4 shadow-2xs transition-all"
         >
           <input
             ref={typedInputRef}
             type="text"
             value={typedInput}
             onChange={(e) => onChangeTypedInput(e.target.value)}
-            placeholder="Type a message or speak using the orb on the left..."
-            className="flex-1 bg-transparent text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none"
+            placeholder="Type a message or tap the mic..."
+            className="flex-1 min-w-0 bg-transparent text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none"
           />
+          {onToggleMicFromChat && (
+            <button
+              type="button"
+              onClick={onToggleMicFromChat}
+              className={`lg:hidden p-2.5 rounded-xl transition-colors cursor-pointer shrink-0 ${
+                isListening
+                  ? 'bg-red-500 hover:bg-red-600 text-white animate-pulse'
+                  : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-600'
+              }`}
+              aria-label={isListening ? 'Stop listening and send' : 'Speak to Buddy'}
+              title={isListening ? 'Stop listening and send' : 'Speak to Buddy'}
+            >
+              {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+            </button>
+          )}
           <button
             type="submit"
             disabled={!typedInput.trim()}
-            className="p-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-35 text-white transition-colors cursor-pointer shadow-xs"
+            className="p-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-35 text-white transition-colors cursor-pointer shadow-xs shrink-0"
             aria-label="Send message"
           >
             <Send className="w-4 h-4" />

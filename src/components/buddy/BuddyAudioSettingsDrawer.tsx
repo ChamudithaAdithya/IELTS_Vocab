@@ -50,8 +50,8 @@ export const BuddyAudioSettingsDrawer: React.FC<BuddyAudioSettingsDrawerProps> =
   onClearVoiceTestFeedback
 }) => {
   return (
-    <div className="shrink-0 relative z-20 border-b border-slate-200 bg-white/95 backdrop-blur-xl px-5 py-4 shadow-sm animate-in fade-in duration-150 space-y-3.5">
-      <div className="max-w-6xl mx-auto grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
+    <div className="shrink-0 relative z-20 border-b border-slate-200 bg-white/95 backdrop-blur-xl px-3.5 sm:px-5 py-3 sm:py-4 max-h-[72dvh] overflow-y-auto overscroll-contain shadow-sm animate-in fade-in duration-150 space-y-3.5">
+      <div className="max-w-6xl mx-auto grid grid-cols-1 md:grid-cols-4 gap-3 sm:gap-4 items-end">
         <div className="space-y-1.5 md:col-span-2">
           <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
             Speech Input Engine (Your Mic · 0% Auto-Correction)
@@ -61,29 +61,29 @@ export const BuddyAudioSettingsDrawer: React.FC<BuddyAudioSettingsDrawerProps> =
               type="button"
               disabled={isListening}
               onClick={() => onSelectEngine('live-solo')}
-              className={`py-1.5 px-2.5 rounded-lg text-xs font-semibold transition-all cursor-pointer disabled:opacity-40 flex items-center justify-center gap-1.5 ${
+              className={`py-1.5 px-2 sm:px-2.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-all cursor-pointer disabled:opacity-40 flex items-center justify-center gap-1 sm:gap-1.5 ${
                 speechEngine === 'live-solo'
                   ? 'bg-blue-600 text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
               title="Real-time streaming STT (< 300ms live words, 0ms post-speech wait) + recorded audio"
             >
-              <Radio className="w-3.5 h-3.5" />
-              <span>Live Streaming (Fastest)</span>
+              <Radio className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Live Streaming</span>
             </button>
             <button
               type="button"
               disabled={isListening}
               onClick={() => onSelectEngine('gemini-cloud')}
-              className={`py-1.5 px-2.5 rounded-lg text-xs font-semibold transition-all cursor-pointer disabled:opacity-40 flex items-center justify-center gap-1.5 ${
+              className={`py-1.5 px-2 sm:px-2.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-all cursor-pointer disabled:opacity-40 flex items-center justify-center gap-1 sm:gap-1.5 ${
                 speechEngine === 'gemini-cloud'
                   ? 'bg-blue-600 text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
               title="Live interim word preview + conditioned 16kHz WAV verified by Gemini SSE Audio (0% auto-correction)"
             >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Gemini Verbatim + Live</span>
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Gemini Verbatim</span>
             </button>
           </div>
         </div>
