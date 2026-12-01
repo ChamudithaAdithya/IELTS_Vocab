@@ -10,6 +10,7 @@ import type {
   BuddyMode,
   BuddyUtteranceCategory,
   CorrectionIntensity,
+  ExplanationLangMode,
   FeedbackSeverity,
   GrammarCategoryCode,
   TranscriptCoherenceResult,
@@ -443,7 +444,8 @@ export function analyzeBuddyGrammarLocally(params: {
  */
 export function buildSpokenCorrection(
   analysis: BuddyGrammarAnalysis,
-  intensity: CorrectionIntensity = 'gentle'
+  intensity: CorrectionIntensity = 'gentle',
+  explanationLangMode: ExplanationLangMode = 'english'
 ): {
   spokenCorrection: string;
   correctionRequired: boolean;
@@ -503,6 +505,38 @@ export function buildSpokenCorrection(
       ? `You can say, "${quotedTarget}"`
       : `A more natural way to say that is, "${quotedTarget}"`;
 
+  const primary = actionable.find(m => m.severity === 'GRAMMAR_ERROR') || actionable[0];
+  const useSinhalaCorrection =
+    explanationLangMode === 'bilingual_si' || explanationLangMode === 'sinhala_focused';
+
+  // Bilingual Sandwich Mode (English + සිංහල / සිංහල Focused):
+  // Brief conversational Sinhala explanation of why it's better -> clear English target sentence -> continue in English!
+  if (useSinhalaCorrection) {
+    const rawSi = (primary?.explanationSi || '')
+      .replace(/([.!?])\s+/g, '$1\u0000')
+      .split('\u0000')[0]
+      .trim();
+    const shortSiNote = rawSi
+      ? /[.!?]$/.test(rawSi)
+        ? rawSi
+        : `${rawSi}.`
+      : correctionType === 'grammar'
+      ? 'මේ වාක්‍යය තවත් නිවැරදිව මෙහෙම කියන්න පුළුවන්.'
+      : 'මේක තවත් ස්වාභාවික විදිහට මෙහෙම කියන එක වඩාත් හොඳයි.';
+    const siPrefix =
+      correctionType === 'grammar' ? 'පොඩි tip එකක් — ' : 'තවත් natural විදිහට කියන්න — ';
+    const ex = (primary?.example || '').trim();
+    const exClause =
+      intensity === 'detailed' && ex
+        ? ` For example, "${/[.!?]$/.test(ex) ? ex : `${ex}.`}"`
+        : '';
+    return {
+      spokenCorrection: `${siPrefix}${shortSiNote} ${baseRecast}${exClause}`,
+      correctionRequired: true,
+      correctionType
+    };
+  }
+
   // Gentle Friend (Default): strictly concise, warm recast with ZERO grammar lecture
   if (intensity === 'gentle') {
     return {
@@ -512,7 +546,6 @@ export function buildSpokenCorrection(
     };
   }
 
-  const primary = actionable.find(m => m.severity === 'GRAMMAR_ERROR') || actionable[0];
   const rawShortNote = (primary.simpleExplanation || primary.explanation || '')
     .replace(/([.!?])\s+/g, '$1\u0000').split('\u0000')[0]
     .trim();

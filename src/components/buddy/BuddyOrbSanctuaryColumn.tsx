@@ -2,6 +2,7 @@ import React from 'react';
 import {
   AlertTriangle,
   Keyboard,
+  Languages,
   Mic,
   MicOff,
   Square,
@@ -15,7 +16,8 @@ import type {
   BuddyModeConfig,
   BuddyOrbState,
   BuddyPersonalityConfig,
-  BuddySpeechEngine
+  BuddySpeechEngine,
+  ExplanationLangMode
 } from '../../types/speakingBuddy';
 import type { OrbStateDescriptor } from '../../utils/buddyQaSuite';
 import {
@@ -31,6 +33,8 @@ export interface BuddyOrbSanctuaryColumnProps {
   onOpenApiModal: () => void;
   buddyVoiceConfig: BuddyVoiceConfig;
   onToggleAudioSettings: () => void;
+  explanationLangMode: ExplanationLangMode;
+  onChangeExplanationLangMode: (next: ExplanationLangMode) => void;
   speechEngine: BuddySpeechEngine;
   engineLabel: string;
   buddyMemory: BuddyMemoryState;
@@ -64,6 +68,8 @@ export const BuddyOrbSanctuaryColumn: React.FC<BuddyOrbSanctuaryColumnProps> = (
   onOpenApiModal,
   buddyVoiceConfig,
   onToggleAudioSettings,
+  explanationLangMode,
+  onChangeExplanationLangMode,
   speechEngine,
   engineLabel,
   buddyMemory,
@@ -125,6 +131,34 @@ export const BuddyOrbSanctuaryColumn: React.FC<BuddyOrbSanctuaryColumnProps> = (
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap justify-center">
+          <button
+            type="button"
+            onClick={() =>
+              onChangeExplanationLangMode(
+                explanationLangMode === 'bilingual_si' || explanationLangMode === 'sinhala_focused'
+                  ? 'english'
+                  : 'bilingual_si'
+              )
+            }
+            className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold transition-colors cursor-pointer inline-flex items-center gap-1 shadow-2xs ${
+              explanationLangMode === 'bilingual_si' || explanationLangMode === 'sinhala_focused'
+                ? 'bg-indigo-600 hover:bg-indigo-700 border-indigo-600 text-white'
+                : 'bg-white/80 hover:bg-indigo-50 border-indigo-200/80 text-indigo-700'
+            }`}
+            title={
+              explanationLangMode === 'bilingual_si' || explanationLangMode === 'sinhala_focused'
+                ? 'English chat + Sinhala spoken corrections active — tap for English Only'
+                : 'Tap to enable English + සිංහල spoken corrections'
+            }
+          >
+            <Languages className="w-3 h-3" />
+            <span>
+              {explanationLangMode === 'bilingual_si' || explanationLangMode === 'sinhala_focused'
+                ? 'EN + සිංහල Tips'
+                : 'English Only'}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={onToggleAudioSettings}

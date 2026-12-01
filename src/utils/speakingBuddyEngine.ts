@@ -14,6 +14,7 @@ import type {
   BuddySession,
   BuddyTurnIntent,
   CorrectionIntensity,
+  ExplanationLangMode,
   GrammarCategoryCode,
   TranscriptCoherenceResult
 } from '../types/speakingBuddy';
@@ -111,7 +112,8 @@ export function generateLocalFriendReply(
   personality: BuddyPersonality,
   mode: BuddyMode,
   providedCoherence?: TranscriptCoherenceResult,
-  providedContext?: BuddySessionContext
+  providedContext?: BuddySessionContext,
+  explanationLangMode: ExplanationLangMode = 'english'
 ): string {
   const clean = userText.trim();
   const lower = clean.toLowerCase();
@@ -231,6 +233,11 @@ export function generateLocalFriendReply(
       .find(m => m.role === 'user' && m.analysis && m.analysis.mistakes.length > 0);
     const firstMistake = lastMistakeMsg?.analysis?.mistakes[0];
     if (firstMistake) {
+      const useSinhalaTip =
+        explanationLangMode === 'bilingual_si' || explanationLangMode === 'sinhala_focused';
+      if (useSinhalaTip && firstMistake.explanationSi) {
+        return `පොඩි tip එකක් — ${firstMistake.explanationSi} You can say, "${firstMistake.correction}." Want to try using "${firstMistake.correction}" in a quick new sentence?`;
+      }
       return `Sure! Earlier you said "${firstMistake.original}", and the smoother version is "${firstMistake.correction}". ${firstMistake.explanation} Want to try using "${firstMistake.correction}" in a quick new sentence?`;
     }
     return "Happy to help! You haven't had a confirmed grammar mistake in this chat yet — tell me which word or sentence you're wondering about and I'll break it down simply.";
@@ -672,9 +679,13 @@ export function splitLeadingSpokenRecast(
     };
   }
 
-  const recastMatch = clean.match(
-    /^((?:you\s+can\s+say|a\s+more\s+natural\s+way\s+to\s+say\s+that\s+is),?\s*["'“]([^"'”]+)["'”][.!?]*)\s*([\s\S]*)$/i
-  );
+  const recastMatch =
+    clean.match(
+      /^((?:you\s+can\s+say|a\s+more\s+natural\s+way\s+to\s+say\s+that\s+is),?\s*["'“]([^"'”]+)["'”][.!?]*)\s*([\s\S]*)$/i
+    ) ||
+    clean.match(
+      /^([^\n"'“]{3,240}?[\u0D80-\u0DFF][^\n"'“]*?(?:you\s+can\s+say|a\s+more\s+natural\s+way\s+to\s+say\s+that\s+is),?\s*["'“]([^"'”]+)["'”][.!?]*)\s*([\s\S]*)$/i
+    );
   if (!recastMatch) {
     return {
       cleanedFullText: clean,
@@ -706,7 +717,7 @@ export function splitLeadingSpokenRecast(
     };
   }
 
-  const correctionType: 'grammar' | 'naturalness' = /^a\s+more\s+natural/i.test(fullRecastSpan)
+  const correctionType: 'grammar' | 'naturalness' = /a\s+more\s+natural\s+way/i.test(fullRecastSpan)
     ? 'naturalness'
     : 'grammar';
 
@@ -749,6 +760,7 @@ export async function generateBuddyFriendReply(params: {
   personality: BuddyPersonality;
   mode: BuddyMode;
   intensity?: CorrectionIntensity;
+  explanationLangMode?: ExplanationLangMode;
   /** Non-empty when Tier-1 already emitted an instant spoken correction before SSE started */
   precomputedSpokenCorrection?: string;
   /** True on incomplete speech, unclear speech, STT homophones, pronunciation minimal pairs, or meta-commands */
@@ -786,6 +798,7 @@ export async function generateBuddyFriendReply(params: {
     personality,
     mode,
     intensity = 'gentle',
+    explanationLangMode = 'english',
     precomputedSpokenCorrection,
     suppressSpokenCorrection = false,
     coherence,
@@ -825,7 +838,8 @@ export async function generateBuddyFriendReply(params: {
       personality,
       mode,
       resolvedCoherence,
-      ctx
+      ctx,
+      explanationLangMode
     );
     if (firstTokenAt === null) {
       firstTokenAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -958,13 +972,20 @@ export async function generateBuddyFriendReply(params: {
     resolvedCoherence.utteranceCategory !== 'pronunciation_difficulty' &&
     resolvedCoherence.utteranceCategory !== 'unusual_but_correct';
 
+  const useSinhalaCorrection =
+    explanationLangMode === 'bilingual_si' || explanationLangMode === 'sinhala_focused';
+
   const rule1CorrectionInstruction = shouldGeminiSpeakCorrection
-    ? intensity === 'detailed'
+    ? useSinhalaCorrection
+      ? intensity === 'detailed'
+        ? '1. BILINGUAL SPOKEN COACHING (English chat + Sinhala correction + continue in English): Keep normal conversation 100% in English. ONLY if the User\'s latest message has a real grammatical, verb-tense, article, preposition, plural, word-order, or unnatural-phrasing mistake, start with ONE short, warm conversational Sinhala sentence explaining WHY it is better (everyday spoken Sinhala Unicode + English words in quotes, e.g. "පොඩි tip එකක් — අතීත කාලේ නිසා \'go\' වෙනුවට \'went\' කියන්න ඕන.") immediately followed by: You can say, "<natural corrected English sentence>." and THEN immediately continue the conversation in warm, natural English with 1 follow-up question! If their English is already correct, respond 100% in English with ZERO Sinhala and do NOT output "You can say...".'
+        : '1. BILINGUAL SPOKEN COACHING (English chat + Sinhala correction + continue in English): Keep normal conversation 100% in English. ONLY if the User\'s latest message has a real grammatical, verb-tense, article, preposition, plural, word-order, or unnatural-phrasing mistake, start with ONE brief, friendly conversational Sinhala tip (max 14 words in natural spoken Sinhala Unicode explaining why it is better, keeping English words in quotes, e.g. "පොඩි tip එකක් — අතීත කාලේ නිසා \'go\' වෙනුවට \'went\' කියන එක හරි.") immediately followed by: You can say, "<natural corrected English sentence>." and THEN immediately continue the conversation in warm, natural English with 1 follow-up question! If their English is already correct, respond 100% in English with ZERO Sinhala and do NOT output "You can say...".'
+      : intensity === 'detailed'
       ? '1. SPOKEN GRAMMAR COACHING: If the User\'s latest message has ANY grammatical, verb-tense, article, preposition, plural, word-order, or unnatural-phrasing mistake, you MUST tell them first by starting your reply with: You can say, "<natural corrected sentence>." followed by 1 brief plain-English reason, and THEN continue the conversation naturally! If their English is already correct, do NOT output "You can say...".'
       : intensity === 'balanced'
       ? '1. SPOKEN GRAMMAR COACHING: If the User\'s latest message has ANY grammatical, verb-tense, article, preposition, plural, word-order, or unnatural-phrasing mistake, you MUST tell them first by starting your reply with: You can say, "<natural corrected sentence>." (plus at most a 6-word tip if helpful), and THEN immediately continue the conversation! If their English is already correct, do NOT output "You can say...".'
       : '1. SPOKEN GRAMMAR COACHING: If the User\'s latest message has ANY grammatical, verb-tense, article, preposition, plural, word-order, or unnatural-phrasing mistake, you MUST tell them first by starting your reply with: You can say, "<natural corrected sentence>." (no long grammar lecture), and THEN immediately react and ask 1 related follow-up question! If their English is already correct, do NOT output "You can say...".'
-    : '1. Do NOT output "You can say..." (either no grammar correction is needed or it was already spoken right before your text). Write ONLY your natural reaction + 1 follow-up question.';
+    : '1. Do NOT output Sinhala or "You can say..." (either no grammar correction is needed or it was already spoken right before your text). Write ONLY your natural English reaction + 1 English follow-up question.';
 
   // Ultra-compact, low-prefill-latency tutor prompt
   const prompt = `You are Lingo Buddy, a friendly, patient English conversation partner for beginner/intermediate learners (${personalityCfg.label}, ${mode}).
@@ -999,7 +1020,7 @@ Buddy:`;
 
       const generationConfig: Record<string, any> = {
         temperature: 0.55,
-        maxOutputTokens: shouldGeminiSpeakCorrection ? 135 : 95
+        maxOutputTokens: shouldGeminiSpeakCorrection ? (useSinhalaCorrection ? 190 : 135) : 95
       };
       applyZeroLatencyThinkingConfig(generationConfig, candidateModel);
 
@@ -1094,7 +1115,11 @@ Buddy:`;
             emittedCursor += sentMatch[0].length;
             continue;
           }
-          if (emittedCursor === 0 && !/^(?:you\s+can\s+say|a\s+more\s+natural)/i.test(remaining.trim())) {
+          if (
+            emittedCursor === 0 &&
+            !/^(?:you\s+can\s+say|a\s+more\s+natural)/i.test(remaining.trim()) &&
+            !/[\u0D80-\u0DFF]/.test(remaining.slice(0, 24))
+          ) {
             const clauseMatch = remaining.match(/^((?:\S+\s+){2,}\S+[,;—:])\s+/);
             if (clauseMatch && clauseMatch[1].trim().length >= 14) {
               emitSentenceSafely(clauseMatch[1].trim());

@@ -6,6 +6,7 @@ import {
   Gauge,
   History,
   Key,
+  Languages,
   Maximize2,
   Minimize2,
   Plus,
@@ -180,8 +181,36 @@ export const BuddyTopHeader: React.FC<BuddyTopHeaderProps> = ({
         </div>
       </div>
 
-      {/* Right: New Chat + Orb Lab & QA + Audio Settings + Full Screen */}
+      {/* Right: Bilingual Toggle (all screens < xl) + New Chat + Latency + API Key + Audio Settings + Full Screen */}
       <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() =>
+            onChangeExplanationLangMode(
+              explanationLangMode === 'bilingual_si' || explanationLangMode === 'sinhala_focused'
+                ? 'english'
+                : 'bilingual_si'
+            )
+          }
+          className={`xl:hidden px-2.5 py-1.5 rounded-full border text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+            explanationLangMode === 'bilingual_si' || explanationLangMode === 'sinhala_focused'
+              ? 'bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-600 shadow-xs'
+              : 'bg-indigo-50/80 hover:bg-indigo-100 text-indigo-700 border-indigo-200'
+          }`}
+          title={
+            explanationLangMode === 'bilingual_si' || explanationLangMode === 'sinhala_focused'
+              ? 'Bilingual Coach ON: English conversation, Sinhala corrections, then continue in English (click for English Only)'
+              : 'Switch to English + සිංහල spoken corrections'
+          }
+        >
+          <Languages className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            {explanationLangMode === 'bilingual_si' || explanationLangMode === 'sinhala_focused'
+              ? 'EN + සිංහල'
+              : 'EN Only'}
+          </span>
+        </button>
+
         <button
           type="button"
           onClick={onNewChat}

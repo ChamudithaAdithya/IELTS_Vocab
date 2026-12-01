@@ -229,7 +229,12 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
   const [explanationLangMode, setExplanationLangMode] = useState<ExplanationLangMode>(() =>
     loadExplanationLangMode(showSinhala)
   );
+  const explanationLangModeRef = useRef<ExplanationLangMode>(explanationLangMode);
+  useEffect(() => {
+    explanationLangModeRef.current = explanationLangMode;
+  }, [explanationLangMode]);
   const handleChangeExplanationLangMode = (nextMode: ExplanationLangMode) => {
+    explanationLangModeRef.current = nextMode;
     setExplanationLangMode(nextMode);
     saveExplanationLangMode(nextMode);
   };
@@ -1071,6 +1076,7 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
         personality: personalityRef.current,
         mode: modeRef.current,
         intensity: intensityRef.current,
+        explanationLangMode: explanationLangModeRef.current,
         memory: buddyMemoryRef.current,
         analytics: learningAnalyticsRef.current,
         apiKey: apiKey || loadApiKey(),
@@ -2400,6 +2406,8 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
                 onOpenApiModal={() => setIsApiModalOpen(true)}
                 buddyVoiceConfig={buddyVoiceConfig}
                 onToggleAudioSettings={() => setIsAudioSettingsOpen(prev => !prev)}
+                explanationLangMode={explanationLangMode}
+                onChangeExplanationLangMode={handleChangeExplanationLangMode}
                 speechEngine={speechEngine}
                 engineLabel={engineLabel}
                 buddyMemory={buddyMemory}

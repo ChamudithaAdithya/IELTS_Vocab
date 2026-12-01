@@ -23,6 +23,7 @@ import type {
   BuddyStructuredTurnResponse,
   BuddyTurnTrace,
   CorrectionIntensity,
+  ExplanationLangMode,
   FinalizedTurnPacket,
   PersonalGrammarNote
 } from '../types/speakingBuddy';
@@ -183,6 +184,7 @@ export async function orchestrateBuddyTurn(params: {
   personality: BuddyPersonality;
   mode: BuddyMode;
   intensity: CorrectionIntensity;
+  explanationLangMode?: ExplanationLangMode;
   memory: BuddyMemoryState;
   analytics: BuddyLearningAnalytics;
   apiKey?: string;
@@ -198,6 +200,7 @@ export async function orchestrateBuddyTurn(params: {
     personality,
     mode,
     intensity,
+    explanationLangMode = 'english',
     analytics,
     apiKey,
     model,
@@ -259,7 +262,7 @@ export async function orchestrateBuddyTurn(params: {
   const turnWordCount = packet.analysisTranscript.split(/\s+/).filter(Boolean).length;
   const rawQuickRecast = suppressInlineRecast
     ? { spokenCorrection: '', correctionRequired: false, correctionType: 'none' as const }
-    : buildSpokenCorrection(quickLocalGrammar, intensity);
+    : buildSpokenCorrection(quickLocalGrammar, intensity, explanationLangMode);
 
   // Start Kokoro TTS synthesis at t=1ms whenever Tier-1 catches high-confidence grammar mistakes (up to 16 words)
   // so Kokoro synthesizes the recast IN PARALLEL while Gemini streams the conversational follow-up!
@@ -305,10 +308,25 @@ export async function orchestrateBuddyTurn(params: {
   };
 
   // If Tier-1 already detected a clear spoken recast, display AND start synthesizing it at t=1ms!
+  // In Bilingual Sandwich mode, split the Sinhala tip and the English target sentence into separate
+  // TTS chunks so Gemini TTS pronounces Sinhala authentically and English cleanly without accent bleed.
+  const emitCorrectionSegmentsToTts = (text: string) => {
+    if (!callbacks.onFriendSentenceReady || !text.trim()) return;
+    const bilingualSplit = text.match(
+      /^([\s\S]*?[\u0D80-\u0DFF][\s\S]*?[.!?])\s+((?:you\s+can\s+say|a\s+more\s+natural\s+way\s+to\s+say\s+that\s+is)[\s\S]+)$/i
+    );
+    if (bilingualSplit) {
+      callbacks.onFriendSentenceReady(bilingualSplit[1].trim(), packet);
+      callbacks.onFriendSentenceReady(bilingualSplit[2].trim(), packet);
+    } else {
+      callbacks.onFriendSentenceReady(text.trim(), packet);
+    }
+  };
+
   if (activeSpokenCorrection) {
     emitCombinedPartial();
     emittedAnyFriendSentence = true;
-    callbacks.onFriendSentenceReady?.(activeSpokenCorrection, packet);
+    emitCorrectionSegmentsToTts(activeSpokenCorrection);
   }
 
   // 3. Launch Brain 2 (Deep Grammar, Sinhala Notes & Analytics) asynchronously in background
@@ -351,6 +369,7 @@ export async function orchestrateBuddyTurn(params: {
     personality,
     mode,
     intensity,
+    explanationLangMode,
     precomputedSpokenCorrection: activeSpokenCorrection || undefined,
     suppressSpokenCorrection: suppressInlineRecast,
     coherence: packet.coherence,
@@ -444,7 +463,7 @@ export async function orchestrateBuddyTurn(params: {
 
   const verifiedDeepRecast = suppressInlineRecast
     ? { spokenCorrection: '', correctionRequired: false, correctionType: 'none' as const }
-    : buildSpokenCorrection(grammarAnalysis, intensity);
+    : buildSpokenCorrection(grammarAnalysis, intensity, explanationLangMode);
 
   if (!activeSpokenCorrection && verifiedDeepRecast.correctionRequired) {
     activeSpokenCorrection = verifiedDeepRecast.spokenCorrection;
@@ -452,10 +471,23 @@ export async function orchestrateBuddyTurn(params: {
     friendResult = buildPayload(grammarAnalysis);
     callbacks.onFriendReplyUpdated?.(friendResult, packet);
 
-    const naturalVoiceAddendum = emittedAnyFriendSentence
-      ? `By the way, ${verifiedDeepRecast.spokenCorrection.charAt(0).toLowerCase()}${verifiedDeepRecast.spokenCorrection.slice(1)}`
-      : verifiedDeepRecast.spokenCorrection;
-    callbacks.onLateSpokenCorrection?.(naturalVoiceAddendum, packet);
+    const startsWithSinhala = /^[\u0D80-\u0DFF]/.test(verifiedDeepRecast.spokenCorrection.trim());
+    if (startsWithSinhala) {
+      const bilingualSplit = verifiedDeepRecast.spokenCorrection.match(
+        /^([\s\S]*?[\u0D80-\u0DFF][\s\S]*?[.!?])\s+((?:you\s+can\s+say|a\s+more\s+natural\s+way\s+to\s+say\s+that\s+is)[\s\S]+)$/i
+      );
+      if (bilingualSplit) {
+        callbacks.onLateSpokenCorrection?.(bilingualSplit[1].trim(), packet);
+        callbacks.onLateSpokenCorrection?.(bilingualSplit[2].trim(), packet);
+      } else {
+        callbacks.onLateSpokenCorrection?.(verifiedDeepRecast.spokenCorrection.trim(), packet);
+      }
+    } else {
+      const naturalVoiceAddendum = emittedAnyFriendSentence
+        ? `By the way, ${verifiedDeepRecast.spokenCorrection.charAt(0).toLowerCase()}${verifiedDeepRecast.spokenCorrection.slice(1)}`
+        : verifiedDeepRecast.spokenCorrection;
+      callbacks.onLateSpokenCorrection?.(naturalVoiceAddendum, packet);
+    }
   } else if (activeSpokenCorrection && grammarAnalysis.mistakes.length > 0) {
     // Refresh structuredTurn metadata with full deep grammar mistakes
     friendResult = buildPayload(grammarAnalysis);

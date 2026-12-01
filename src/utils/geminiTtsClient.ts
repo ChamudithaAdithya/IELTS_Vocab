@@ -233,6 +233,11 @@ export async function synthesizeGeminiTtsAudioBlob(params: {
         model
       )}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
+      const hasSinhala = /[\u0D80-\u0DFF]/.test(cleanText);
+      const ttsPromptText = hasSinhala
+        ? `Read aloud warmly in natural Sri Lankan conversational Sinhala, pronouncing any English words clearly: ${cleanText}`
+        : cleanText;
+
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -241,7 +246,7 @@ export async function synthesizeGeminiTtsAudioBlob(params: {
           contents: [
             {
               role: 'user',
-              parts: [{ text: cleanText }]
+              parts: [{ text: ttsPromptText }]
             }
           ],
           generationConfig: {
