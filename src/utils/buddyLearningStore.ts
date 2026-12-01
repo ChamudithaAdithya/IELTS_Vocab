@@ -376,29 +376,60 @@ export function extractAndStoreLongTermMemories(
 export function generateMemoryAwareGreeting(
   memory: BuddyMemoryState,
   analytics: BuddyLearningAnalytics,
-  personality: BuddyPersonality
+  personality: BuddyPersonality,
+  excludeGreetings: string[] = []
 ): string | undefined {
   if (!memory.enabled || memory.items.length === 0) return undefined;
 
-  const topInterest = memory.items.find(m => m.category === 'interest') || memory.items[0];
+  // Keep new chats fresh and varied: weave in a remembered interest ~30% of the time,
+  // and let the other ~70% launch with a completely new random conversation topic!
+  if (Math.random() > 0.32) return undefined;
+
+  const interestPool = memory.items.filter(m => m.category === 'interest');
+  const sourceItems = interestPool.length > 0 ? interestPool : memory.items;
+  const pickedInterest = sourceItems[Math.floor(Math.random() * sourceItems.length)];
   const topRecurring = getTopRecurringMistakes(analytics)[0];
 
-  if (topInterest.label.toLowerCase().includes('react') || topInterest.label.toLowerCase().includes('typescript')) {
-    return `Hey! Good to see you again! How is your ${topInterest.label} learning going — did you manage to build anything cool recently?`;
+  const candidates: string[] = [];
+  const labelLow = pickedInterest.label.toLowerCase();
+
+  if (labelLow.includes('react') || labelLow.includes('typescript') || labelLow.includes('coding')) {
+    candidates.push(
+      `Hey! Good to see you again! How is your ${pickedInterest.label} work going — built anything fun recently?`,
+      `Hi there! Have you tackled any interesting ${pickedInterest.label} bugs or features lately?`
+    );
+  } else if (labelLow.includes('cooking')) {
+    candidates.push(
+      `Hey friend! Have you cooked any delicious meals recently, or tried a new recipe this week?`,
+      `Hi! What's the last dish you made at home that turned out really well?`
+    );
+  } else if (labelLow.includes('travelling') || labelLow.includes('travel')) {
+    candidates.push(
+      `Hey! Have you been planning any new trips lately, or daydreaming about a favourite place you visited?`,
+      `Hi there! If you could pack a bag and go on a quick trip this weekend, where would you head?`
+    );
+  } else {
+    candidates.push(
+      `Hey! How have things been going with ${pickedInterest.label} lately?`,
+      `Hi there! Anything new or interesting happening with ${pickedInterest.label} this week?`
+    );
   }
-  if (topInterest.label.toLowerCase().includes('cooking')) {
-    return `Hey friend! Welcome back! Have you cooked any delicious meals recently, or are you trying out a new recipe this week?`;
-  }
-  if (topInterest.label.toLowerCase().includes('travelling')) {
-    return `Hey! Great to chat again! Have you been planning any new trips lately, or reminiscing about a favourite place you visited?`;
-  }
+
   if (topRecurring && topRecurring.category === 'VERB_TENSE' && topRecurring.count >= 2) {
-    return `Hey! Nice to catch up again! Tell me about something memorable you did yesterday or over the weekend — how did it go?`;
+    candidates.push(
+      `Hey! Nice to catch up! Tell me about something memorable you did yesterday or over the weekend — how did it go?`
+    );
   }
   if (personality === 'calm') {
-    return `Welcome back. Take your time — how have things been going with ${topInterest.label} lately?`;
+    candidates.push(
+      `Welcome back! How have things been feeling with ${pickedInterest.label} lately?`
+    );
   }
-  return `Hey! Great to see you back! How have things been going with ${topInterest.label} lately?`;
+
+  const excluded = new Set(excludeGreetings.map(g => g.trim().toLowerCase()));
+  const fresh = candidates.filter(c => !excluded.has(c.trim().toLowerCase()));
+  if (fresh.length === 0) return undefined;
+  return fresh[Math.floor(Math.random() * fresh.length)];
 }
 
 // ---------------------------------------------------------------------------

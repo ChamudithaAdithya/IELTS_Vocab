@@ -217,13 +217,149 @@ export function saveBuddySessions(sessions: BuddySession[]): void {
   } catch {}
 }
 
+const RECENT_GREETINGS_KEY = 'lingo_buddy_recent_greetings_v1';
+
+const PERSONALITY_RANDOM_GREETINGS: Record<BuddyPersonality, string[]> = {
+  friendly: [
+    "Hey! What's been the highlight of your day so far?",
+    "Hi there! Tell me — if you had a completely free afternoon today, how would you spend it?",
+    "Hey! Have you watched, read, or discovered anything cool this week?",
+    "Hey friend! What's a small thing that put you in a good mood recently?",
+    "Hi! If you could teleport anywhere for coffee or tea right now, where would you go?",
+    "Hey! What's something fun or unexpected that happened to you recently?",
+    "Hi there! Are you more of a morning person or a late-night thinker — and why?",
+    "Hey! What's the best meal or snack you've had lately?"
+  ],
+  curious: [
+    "Hey there! What's something you've been curious about or Googling lately?",
+    "Hi! If you could learn any new skill overnight, what would you pick first?",
+    "Hey! Tell me about a place you visited that completely surprised you.",
+    "Hi there! What's a movie, book, or video that made you think differently recently?",
+    "Hey! If you could interview anyone in the world for ten minutes, who would it be?",
+    "Hi! What's a hobby or habit you'd love to start this year?"
+  ],
+  funny: [
+    "Hey friend! Surviving the day so far, or did something wildly entertaining happen?",
+    "Hi! Quick question — what's the most overrated food or trend everyone loves except you?",
+    "Hey! If your week so far were a movie title, what would you call it?",
+    "Hi there! What's a tiny everyday inconvenience that secretly annoys you way more than it should?",
+    "Hey! Would you rather travel ten years into the past or ten years into the future?"
+  ],
+  intellectual: [
+    "Hey! Been thinking about any fascinating ideas, tech trends, or topics lately?",
+    "Hi! Do you think AI is making learning better, or making people skip the hard thinking?",
+    "Hey there! What's one change in modern cities or daily life you'd love to see in the next decade?",
+    "Hi! What's a book, podcast, or article that really stuck with you recently?",
+    "Hey! If you could design the ideal school or university system, what's the first thing you'd change?"
+  ],
+  calm: [
+    "Hi there — glad we get to chat today. What's a peaceful place where you love to unwind?",
+    "Hello! How has your week been feeling so far — busy, steady, or relaxed?",
+    "Hi! Tell me about a simple daily routine that helps you reset after a long day.",
+    "Hey there — what's something you're looking forward to over the next few days?",
+    "Hello! Do you prefer spending quiet evenings indoors or taking a slow walk outside?"
+  ],
+  motivational: [
+    "Hey! What's one exciting goal or project you're pushing forward right now?",
+    "Hi there! Tell me about a recent challenge you handled better than you expected.",
+    "Hey! What's one skill or habit you're proud of building this year?",
+    "Hi! If you could look back six months from now and celebrate one big win, what would it be?",
+    "Hey! What usually gives you the biggest boost of energy when you're feeling stuck?"
+  ]
+};
+
+const MODE_RANDOM_GREETINGS: Partial<Record<BuddyMode, string[]>> = {
+  ielts_partner: [
+    "Hey! Let's warm up with an IELTS-style chat — do you prefer living in a lively city or a quieter town, and why?",
+    "Hi! Here's a classic IELTS Speaking opener: how do people in your hometown usually spend their weekends?",
+    "Hey there! Let's chat about technology — has smartphones made communication better or more distracting in your view?",
+    "Hi! Quick IELTS Part 1 warm-up: what kind of music or films do you enjoy most when you want to relax?",
+    "Hey! Let's talk about work and study — do you learn better by yourself or in a group?",
+    "Hi there! If a tourist visited your area for just one day, what's the first place you'd recommend?"
+  ],
+  fluency: [
+    "Hey! Let's get your English flowing — walk me through how your morning went from start to finish!",
+    "Hi there! Tell me a quick story about a trip, event, or day out you still remember clearly.",
+    "Hey! Describe your favourite spot to hang out or study — what makes it feel special?"
+  ],
+  vocabulary: [
+    "Hey! Let's stretch your vocabulary today — describe the weather and atmosphere where you are right now!",
+    "Hi! Tell me about a restaurant, dish, or street food you really love and what makes it taste so good.",
+    "Hey there! Describe someone you admire — what kind of personality do they have?"
+  ]
+};
+
+const UNIVERSAL_RANDOM_STARTERS: string[] = [
+  "Hey! What's a song or playlist you've been replaying a lot lately?",
+  "Hi there! If you could take a spontaneous weekend getaway tomorrow, where would you go?",
+  "Hey! Do you enjoy cooking at home, or are you more of a takeout-and-cafe explorer?",
+  "Hi! What's one app or tool on your phone you honestly couldn't live without?",
+  "Hey! Tell me about a childhood memory or game you still smile about.",
+  "Hi there! Are you more of a beach-sunset person or a misty-mountains person?",
+  "Hey! What's something new you tried recently — food, a place, or an activity?",
+  "Hi! If you suddenly had an extra two hours every single day, how would you use them?"
+];
+
+function loadRecentGreetings(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = sessionStorage.getItem(RECENT_GREETINGS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberGreeting(text: string): void {
+  if (typeof window === 'undefined' || !text.trim()) return;
+  try {
+    const prev = loadRecentGreetings().filter(g => g !== text);
+    sessionStorage.setItem(RECENT_GREETINGS_KEY, JSON.stringify([text, ...prev].slice(0, 12)));
+  } catch {}
+}
+
+/**
+ * Picks a fresh, randomized opening prompt tailored to personality + mode + universal topics,
+ * avoiding recently used greetings so every New Chat starts differently!
+ */
+export function pickRandomBuddyGreeting(
+  personality: BuddyPersonality = 'friendly',
+  mode: BuddyMode = 'friendly',
+  excludeGreetings: string[] = []
+): string {
+  const topicPrompts = BUDDY_TOPIC_STARTERS.flatMap(t => t.prompts);
+  const pool = Array.from(
+    new Set([
+      ...(PERSONALITY_RANDOM_GREETINGS[personality] || PERSONALITY_RANDOM_GREETINGS.friendly),
+      ...(MODE_RANDOM_GREETINGS[mode] || []),
+      ...UNIVERSAL_RANDOM_STARTERS,
+      ...topicPrompts
+    ])
+  );
+
+  const recentSet = new Set(
+    [...loadRecentGreetings(), ...excludeGreetings].map(g => g.trim().toLowerCase())
+  );
+  const freshPool = pool.filter(g => !recentSet.has(g.trim().toLowerCase()));
+  const candidates = freshPool.length > 0 ? freshPool : pool;
+  const chosen = candidates[Math.floor(Math.random() * candidates.length)] || pool[0];
+  rememberGreeting(chosen);
+  return chosen;
+}
+
 export function createFreshBuddySession(
   personality: BuddyPersonality = 'friendly',
   mode: BuddyMode = 'friendly',
-  customGreeting?: string
+  customGreeting?: string,
+  excludeGreetings: string[] = []
 ): BuddySession {
-  const cfg = getPersonalityConfig(personality);
   const now = Date.now();
+  const greetingText = customGreeting || pickRandomBuddyGreeting(personality, mode, excludeGreetings);
+  if (customGreeting) {
+    rememberGreeting(customGreeting);
+  }
   return {
     id: `buddy-sess-${now}`,
     title: "Today's conversation",
@@ -237,7 +373,7 @@ export function createFreshBuddySession(
         id: `msg-buddy-${now}`,
         role: 'buddy',
         timestamp: now,
-        text: customGreeting || cfg.greeting,
+        text: greetingText,
         responseSource: 'local'
       }
     ]

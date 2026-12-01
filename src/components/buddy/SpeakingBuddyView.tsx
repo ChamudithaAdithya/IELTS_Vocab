@@ -2147,14 +2147,19 @@ export const SpeakingBuddyView: React.FC<SpeakingBuddyViewProps> = ({ showSinhal
     setOrbState('idle');
     setLifecyclePhase('PHASE_01_IDLE');
     setIsHistoryOpen(false);
+    const recentOpeners = sessions
+      .slice(0, 10)
+      .map(s => s.messages[0]?.text || '')
+      .filter(Boolean);
     const memoryGreeting =
       customPrompt ||
       generateMemoryAwareGreeting(
         buddyMemoryRef.current,
         learningAnalyticsRef.current,
-        personality
+        personality,
+        recentOpeners
       );
-    const fresh = createFreshBuddySession(personality, mode, memoryGreeting);
+    const fresh = createFreshBuddySession(personality, mode, memoryGreeting, recentOpeners);
     setSessions(prev => [fresh, ...prev]);
     setActiveSessionId(fresh.id);
     if (voiceOutputEnabled && fresh.messages[0]) {
